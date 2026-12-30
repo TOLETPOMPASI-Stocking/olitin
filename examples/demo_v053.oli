@@ -1,0 +1,111 @@
+| Olitin v0.5.3 Showcase: OOP Tags, struct, enum, defer, Lambdas, Null Operators
+
+with color.cyan do
+    print("=== OLITIN v0.5.3 DEMO ===")
+end
+
+| 1. @Abstract, @Override, @Final, @Static, @Protected, local (private)
+@Abstract
+class Varlik
+    @Static int variable sayac = 0
+    local string variable gizliKod = "SECRET-99"
+    @Protected int variable tabanCan = 100
+    string variable ad
+
+    function init(string ad)
+        this.ad = ad
+        Varlik.sayac += 1
+    end
+
+    @Abstract string function sesCikar()
+    end
+
+    @Final string function kimlik()
+        return `[Varlik: {this.ad}]`
+    end
+
+    @Static int function toplamSayi()
+        return Varlik.sayac
+    end
+end
+
+@Final
+class Kurt extends Varlik
+    function init(string ad)
+        super(ad)
+        this.tabanCan += 25  | @Protected alan alt sinifta kullanilabilir!
+    end
+
+    @Override string function sesCikar()
+        return `{this.ad} uluyor! (Can: {this.tabanCan})`
+    end
+end
+
+variable k = Kurt("Boz")
+print(k.kimlik(), "->", k.sesCikar(), "| Toplam:", Varlik.toplamSayi())
+
+| 2. @Cache (fib(35) milisaniyenin altinda!)
+@Cache
+int function fib(int n)
+    if n <= 1 then return n end
+    return fib(n - 1) + fib(n - 2)
+end
+print("@Cache fib(35) =", fib(35))
+
+| 3. @Deprecated (uyari verir ama calismaya devam eder; VS Code'da ustu cizili gorunur)
+@Deprecated("bunun yerine yeniSelam() kullanin")
+string function eskiSelam(string ad)
+    return "Merhaba " .. ad
+end
+print(eskiSelam("Olitin"))
+
+| 4. struct (Deger Tipi: kopyalanir, orijinal bozulmaz!)
+struct Vec2
+    float variable x = 0.0
+    float variable y = 0.0
+
+    float function uzunluk()
+        return math.sqrt(this.x * this.x + this.y * this.y)
+    end
+end
+
+variable v1 = Vec2(3.0, 4.0)
+variable v2 = v1
+v2.x = 99.0
+print("v1 (bozulmadi):", v1, "| v2 (kopya):", v2, "| uzunluk:", v1.uzunluk())
+
+| 5. enum + switch
+enum Yon { Kuzey, Guney, Dogu, Bati }
+variable gidilen = Yon.Kuzey
+switch gidilen
+    case Yon.Kuzey:
+        print("Yon:", gidilen, "| Deger:", gidilen.value)
+    default:
+        print("Baska yon")
+end
+
+| 6. Lambda (=>)
+table variable sayilar = {5, 1, 9, 3, 7}
+table.sort(sayilar, (a, b) => a > b)
+print("Azalan siralama (lambda):", sayilar)
+
+variable ikiKat = x => x * 2
+print("ikiKat(21):", ikiKat(21))
+
+| 7. Null operatorleri (??, ??=, ?., ?[)
+variable ayar = { tema = null }
+variable tema = ayar?.tema ?? "Koyu"
+ayar.tema ??= "Varsayilan"
+variable yok = null
+print("Tema:", tema, "| Kaydedilen:", ayar.tema, "| Guvenli erisim:", yok?.profil?.ad ?? "Misafir")
+
+| 8. defer (LIFO sirasiyla cikista otomatik calisir)
+function islemYap()
+    print("[islem] 1. Acildi")
+    defer print("[defer] 3. En son temizlik (ilk yazilan)")
+    defer do
+        print("[defer] 2. Ara temizlik (son yazilan ilk calisir)")
+    end
+    return "OK"
+end
+print("islemYap sonucu:", islemYap())

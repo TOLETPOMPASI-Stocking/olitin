@@ -1,4 +1,4 @@
-"""Runtime values: primitives, color, tables, functions, classes, instances, tasks, Python objects."""
+"""Runtime values: primitives, color, tables, functions, classes, structs, enums, tasks, Python objects."""
 
 import colorsys
 from dataclasses import dataclass, field
@@ -221,16 +221,11 @@ class TaskHandle:
             raise TaskCancelledSignal()
 
     def sleep(self, seconds: float, custom_sleep_fn=None) -> bool:
-        """Sleep up to `seconds`, waking instantly on cancel or wake.
-
-        Returns True if the wait completed normally, False if interrupted by `task.wake()`.
-        Raises TaskCancelledSignal if cancelled.
-        """
-        if self.is_cancelled:
+        if self._cancelled:
             raise TaskCancelledSignal()
         if custom_sleep_fn is not None:
             custom_sleep_fn(seconds)
-            if self.is_cancelled:
+            if self._cancelled:
                 raise TaskCancelledSignal()
             with self._cond:
                 if self._woke:
@@ -272,21 +267,52 @@ class OlitinFunc:
     return_type: str | None = None
     is_void: bool = False
     no_nullable: bool = False
+    visibility: str = "global"
+    is_override: bool = False
+    is_final: bool = False
+    is_abstract: bool = False
+    is_static: bool = False
+    is_protected: bool = False
+    is_cached: bool = False
+    deprecated_msg: str | None = None
+    cache: dict | None = None
 
 
 @dataclass
 class OlitinClass:
     name: str
     parent: "OlitinClass | None"
-    fields: list  # list[Declare]
+    fields: list  # instance field Declare nodes
     methods: dict[str, OlitinFunc]
     closure: Any  # Scope
+    is_final: bool = False
+    is_abstract: bool = False
+    deprecated_msg: str | None = None
+    static_fields: dict[str, Any] = field(default_factory=dict)  # str -> Binding
+    static_methods: dict[str, OlitinFunc] = field(default_factory=dict)
+    abstract_methods: set[str] = field(default_factory=set)
 
     def lookup_method(self, name: str) -> tuple[OlitinFunc, "OlitinClass"] | None:
         cur: OlitinClass | None = self
         while cur is not None:
             if name in cur.methods:
                 return cur.methods[name], cur
+            cur = cur.parent
+        return None
+
+    def lookup_static_field(self, name: str) -> tuple[Any, "OlitinClass"] | None:
+        cur: OlitinClass | None = self
+        while cur is not None:
+            if name in cur.static_fields:
+                return cur.static_fields[name], cur
+            cur = cur.parent
+        return None
+
+    def lookup_static_method(self, name: str) -> tuple[OlitinFunc, "OlitinClass"] | None:
+        cur: OlitinClass | None = self
+        while cur is not None:
+            if name in cur.static_methods:
+                return cur.static_methods[name], cur
             cur = cur.parent
         return None
 
@@ -305,11 +331,79 @@ class OlitinInstance:
     fields: dict[str, Any] = field(default_factory=dict)  # str -> Binding
 
 
+@dataclass
+class OlitinStruct:
+    name: str
+    fields: list  # instance field Declare nodes
+    methods: dict[str, OlitinFunc]
+    closure: Any  # Scope
+    deprecated_msg: str | None = None
+    static_fields: dict[str, Any] = field(default_factory=dict)
+    static_methods: dict[str, OlitinFunc] = field(default_factory=dict)
+
+    def lookup_method(self, name: str) -> tuple[OlitinFunc, "OlitinStruct"] | None:
+        if name in self.methods:
+            return self.methods[name], self
+        return None
+
+    def lookup_static_field(self, name: str) -> tuple[Any, "OlitinStruct"] | None:
+        if name in self.static_fields:
+            return self.static_fields[name], self
+        return None
+
+    def lookup_static_method(self, name: str) -> tuple[OlitinFunc, "OlitinStruct"] | None:
+        if name in self.static_methods:
+            return self.static_methods[name], self
+        return None
+
+
+@dataclass
+class OlitinStructInstance:
+    struct: OlitinStruct
+    fields: dict[str, Any] = field(default_factory=dict)  # str -> Binding
+
+    def clone(self) -> "OlitinStructInstance":
+        cloned_fields = {}
+        for k, b in self.fields.items():
+            # Avoid circular import by constructing same Binding class dynamically
+            cloned_fields[k] = type(b)(
+                value=clone_if_struct(b.value),
+                const=b.const,
+                locked_type=b.locked_type,
+                visibility=b.visibility,
+                no_nullable=b.no_nullable,
+                is_protected=b.is_protected,
+                owner_class=b.owner_class,
+            )
+        return OlitinStructInstance(struct=self.struct, fields=cloned_fields)
+
+
+@dataclass
+class OlitinEnum:
+    name: str
+    members: dict[str, "EnumMember"] = field(default_factory=dict)
+    order: list["EnumMember"] = field(default_factory=list)
+    deprecated_msg: str | None = None
+
+
+@dataclass(frozen=True)
+class EnumMember:
+    enum: OlitinEnum
+    name: str
+    value: "Value"
+
+
 @dataclass(frozen=True)
 class BoundMethod:
-    instance: OlitinInstance
+    instance: Any  # OlitinInstance or OlitinStructInstance
     func: OlitinFunc
-    owner_class: OlitinClass
+    owner_class: Any  # OlitinClass or OlitinStruct
+
+
+@dataclass(frozen=True)
+class StaticMethod:
+    func: OlitinFunc
+    owner_class: Any  # OlitinClass or OlitinStruct
 
 
 @dataclass(frozen=True)
@@ -377,6 +471,13 @@ def make_int(n: int) -> Value:
     return Value("int", n)
 
 
+def clone_if_struct(val: Value) -> Value:
+    """Copy-by-value semantics for `struct` instances."""
+    if val.kind == "struct_instance":
+        return Value("struct_instance", val.data.clone())
+    return val
+
+
 def first_value(val: Value) -> Value:
     if val.kind == "multi":
         vals = val.data.values
@@ -415,10 +516,13 @@ def same_key(left: Value, right: Value) -> bool:
     if left.kind != right.kind:
         return False
     if left.kind in (
-        "table", "scope", "builtin", "function", "method",
-        "class", "instance", "file", "iterator", "task", "super",
+        "table", "scope", "builtin", "function", "method", "static_method",
+        "class", "instance", "struct", "enum", "enum_member",
+        "file", "iterator", "task", "super",
     ):
         return left.data is right.data
+    if left.kind == "struct_instance":
+        return values_equal(left, right)
     if left.kind == "pyobject":
         return left.data.obj == right.data.obj
     return left.data == right.data
@@ -437,11 +541,18 @@ def values_equal(left: Value, right: Value) -> bool:
             right.data.g255,
             right.data.b255,
         )
+    if left.kind == "struct_instance":
+        a: OlitinStructInstance = left.data
+        b: OlitinStructInstance = right.data
+        if a.struct is not b.struct or a.fields.keys() != b.fields.keys():
+            return False
+        return all(values_equal(a.fields[k].value, b.fields[k].value) for k in a.fields)
     if left.kind == "pyobject":
         return bool(left.data.obj == right.data.obj)
     if left.kind in (
-        "table", "scope", "builtin", "function", "method",
-        "class", "instance", "file", "iterator", "task", "super",
+        "table", "scope", "builtin", "function", "method", "static_method",
+        "class", "instance", "struct", "enum", "enum_member",
+        "file", "iterator", "task", "super",
     ):
         return left.data is right.data
     return left.data == right.data
@@ -456,19 +567,19 @@ _IR_STEP_RE = re.compile(r"^ir([1-9][0-9]*)$")
 
 def convert_number_raw(num: int | float, mode: str) -> Value:
     if mode in ("i", "int", "integer"):
-        return Value("int", int(num))
+        return make_int(int(num))
     if mode in ("f", "float"):
         return Value("float", float(num))
     if mode == "ir":
         dec = Decimal(str(num))
         rounded = int(dec.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-        return Value("int", rounded)
+        return make_int(rounded)
     m = _IR_STEP_RE.match(mode)
     if m:
         step = Decimal(m.group(1))
         dec = Decimal(str(num))
         rounded = int((dec / step).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * step)
-        return Value("int", rounded)
+        return make_int(rounded)
     if mode == "fr":
         if num >= 0:
             return Value("float", float(math.floor(num) + 0.5))
@@ -491,16 +602,16 @@ def to_int_value(val: Value) -> Value:
     if val.kind == "int":
         return val
     if val.kind == "float":
-        return Value("int", int(val.data))
+        return make_int(int(val.data))
     if val.kind == "bool":
-        return Value("int", 1 if val.data else 0)
+        return make_int(1 if val.data else 0)
     if val.kind == "string":
         s = val.data.strip()
         try:
-            return Value("int", int(s))
+            return make_int(int(s))
         except ValueError:
             try:
-                return Value("int", int(float(s)))
+                return make_int(int(float(s)))
             except ValueError:
                 raise ValueError(f"cannot convert string {val.data!r} to int")
     raise ValueError(f"cannot convert {val.kind} to int")
@@ -581,10 +692,23 @@ def display(value: Value, seen: set[int] | None = None) -> str:
         return f"<function {value.data.name}>"
     if value.kind == "method":
         return f"<method {value.data.owner_class.name}.{value.data.func.name}>"
+    if value.kind == "static_method":
+        return f"<static method {value.data.owner_class.name}.{value.data.func.name}>"
     if value.kind == "class":
         return f"<class {value.data.name}>"
     if value.kind == "instance":
         return f"<{value.data.cls.name} instance>"
+    if value.kind == "struct":
+        return f"<struct {value.data.name}>"
+    if value.kind == "struct_instance":
+        si: OlitinStructInstance = value.data
+        parts = [f"{k} = {display(b.value, seen)}" for k, b in si.fields.items() if b.visibility != "local"]
+        return f"{si.struct.name}({', '.join(parts)})"
+    if value.kind == "enum":
+        return f"<enum {value.data.name}>"
+    if value.kind == "enum_member":
+        em: EnumMember = value.data
+        return f"{em.enum.name}.{em.name}"
     if value.kind == "task":
         t: TaskHandle = value.data
         state = "cancelled" if t.is_cancelled else ("done" if t.is_done else "running")

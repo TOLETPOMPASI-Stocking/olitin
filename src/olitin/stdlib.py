@@ -11,13 +11,18 @@ from olitin.values import (
     BoundMethod,
     BuiltinFunc,
     Color,
+    EnumMember,
     FALSE,
     FileHandle,
     IteratorValue,
     NULL,
     OlitinClass,
+    OlitinEnum,
     OlitinInstance,
+    OlitinStruct,
+    OlitinStructInstance,
     PyObjectValue,
+    StaticMethod,
     TRUE,
     Table,
     TableFrozenError,
@@ -27,6 +32,7 @@ from olitin.values import (
     first_value,
     interpolate,
     is_truthy,
+    make_int,
     pack_multi,
     to_bool_value,
     to_float_value,
@@ -277,21 +283,33 @@ class StdLib:
         v = first_value(args[0])
         if v.kind == "instance":
             return Value("string", v.data.cls.name)
+        if v.kind == "struct_instance":
+            return Value("string", v.data.struct.name)
+        if v.kind == "enum_member":
+            return Value("string", v.data.enum.name)
         return Value("string", v.kind)
 
     def _b_isinstance(self, args: list[Value], node) -> Value:
         if len(args) != 2:
-            raise self._err("isinstance() expects (obj, Class)", node)
+            raise self._err("isinstance() expects (obj, Class/Struct/Enum)", node)
         obj = first_value(args[0])
         cls = first_value(args[1])
         if cls.kind == "class":
             if obj.kind == "instance":
                 return TRUE if obj.data.cls.is_subclass_of(cls.data) else FALSE
             return FALSE
+        if cls.kind == "struct":
+            if obj.kind == "struct_instance":
+                return TRUE if obj.data.struct is cls.data else FALSE
+            return FALSE
+        if cls.kind == "enum":
+            if obj.kind == "enum_member":
+                return TRUE if obj.data.enum is cls.data else FALSE
+            return FALSE
         if cls.kind == "pyobject" and isinstance(cls.data.obj, type):
             py_obj = olitin_to_py(obj, self.interp, node)
             return TRUE if isinstance(py_obj, cls.data.obj) else FALSE
-        raise self._err("isinstance() second argument must be a class", node)
+        raise self._err("isinstance() second argument must be a class, struct, or enum", node)
 
     def _b_tostring(self, args: list[Value], node) -> Value:
         if len(args) != 1:
@@ -330,6 +348,8 @@ class StdLib:
             return Value("int", len(val.data))
         if val.kind == "table":
             return Value("int", val.data.length())
+        if val.kind == "enum":
+            return make_int(len(val.data.order))
         if val.kind == "pyobject":
             try:
                 return Value("int", len(val.data.obj))
@@ -1264,6 +1284,10 @@ class StdLib:
         if prop == "type":
             if target.kind == "instance":
                 return Value("string", target.data.cls.name)
+            if target.kind == "struct_instance":
+                return Value("string", target.data.struct.name)
+            if target.kind == "enum_member":
+                return Value("string", target.data.enum.name)
             return Value("string", target.kind)
         if prop == "len":
             return self._b_len([target], node)
@@ -1282,18 +1306,132 @@ class StdLib:
                 return self.eval_auto_prop(target, member, node)
             raise self._err(f"Python object has no attribute '{member}'", node)
 
-        # Class instance fields & methods
+        # Class static fields & methods (`ClassName.staticMember`)
+        if target.kind == "class":
+            cls_obj: OlitinClass = target.data
+            sf = cls_obj.lookup_static_field(member)
+            if sf is not None:
+                binding, owner = sf
+                self.interp.check_member_access(owner, binding.visibility, binding.is_protected, member, node)
+                return binding.value
+            sm = cls_obj.lookup_static_method(member)
+            if sm is not None:
+                fn, owner = sm
+                self.interp.check_member_access(owner, fn.visibility, fn.is_protected, member, node)
+                return Value("static_method", StaticMethod(fn, owner))
+            if member in AUTO_PROPS:
+                return self.eval_auto_prop(target, member, node)
+            raise self._err(f"class '{cls_obj.name}' has no @Static member '{member}'", node)
+
+        # Struct static fields & methods (`StructName.staticMember`)
+        if target.kind == "struct":
+            st_obj: OlitinStruct = target.data
+            sf = st_obj.lookup_static_field(member)
+            if sf is not None:
+                binding, owner = sf
+                self.interp.check_member_access(owner, binding.visibility, binding.is_protected, member, node)
+                return binding.value
+            sm = st_obj.lookup_static_method(member)
+            if sm is not None:
+                fn, owner = sm
+                self.interp.check_member_access(owner, fn.visibility, fn.is_protected, member, node)
+                return Value("static_method", StaticMethod(fn, owner))
+            if member in AUTO_PROPS:
+                return self.eval_auto_prop(target, member, node)
+            raise self._err(f"struct '{st_obj.name}' has no @Static member '{member}'", node)
+
+        # Enum members & helpers (`Yon.Kuzey`, `Yon.values()`, `Yon.fromValue(v)`)
+        if target.kind == "enum":
+            en: OlitinEnum = target.data
+            if en.deprecated_msg is not None:
+                self.interp.warn_deprecated(en.name, en.deprecated_msg)
+            if member in en.members:
+                return Value("enum_member", en.members[member])
+            if member == "values":
+                def _en_values(args, n):
+                    t = Table()
+                    for idx, em in enumerate(en.order, start=1):
+                        t.set(make_int(idx), Value("enum_member", em))
+                    return Value("table", t)
+                return self._fn_val(f"{en.name}.values", _en_values)
+            if member == "fromValue":
+                def _en_from_val(args, n):
+                    if len(args) != 1:
+                        raise self._err(f"{en.name}.fromValue() expects 1 argument", n)
+                    needle = first_value(args[0])
+                    for em in en.order:
+                        if values_equal(em.value, needle):
+                            return Value("enum_member", em)
+                    return NULL
+                return self._fn_val(f"{en.name}.fromValue", _en_from_val)
+            if member in AUTO_PROPS:
+                return self.eval_auto_prop(target, member, node)
+            raise self._err(f"enum '{en.name}' has no member '{member}'", node)
+
+        # Enum member properties (`.name`, `.value`, `.enum`)
+        if target.kind == "enum_member":
+            em: EnumMember = target.data
+            if member == "name":
+                return Value("string", em.name)
+            if member == "value":
+                return em.value
+            if member == "enum":
+                return Value("enum", em.enum)
+            if member in AUTO_PROPS:
+                return self.eval_auto_prop(target, member, node)
+            raise self._err(f"enum member '{em.enum.name}.{em.name}' has no property '.{member}'", node)
+
+        # Class instance fields & methods (with local private / @Protected enforcement + static fallback)
         if target.kind == "instance":
             inst: OlitinInstance = target.data
             if member in inst.fields:
-                return inst.fields[member].value
+                b = inst.fields[member]
+                self.interp.check_member_access(b.owner_class or inst.cls, b.visibility, b.is_protected, member, node)
+                return b.value
             found = inst.cls.lookup_method(member)
             if found is not None:
                 fn, owner = found
+                self.interp.check_member_access(owner, fn.visibility, fn.is_protected, member, node)
                 return Value("method", BoundMethod(inst, fn, owner))
+            sf = inst.cls.lookup_static_field(member)
+            if sf is not None:
+                binding, owner = sf
+                self.interp.check_member_access(owner, binding.visibility, binding.is_protected, member, node)
+                return binding.value
+            sm = inst.cls.lookup_static_method(member)
+            if sm is not None:
+                fn, owner = sm
+                self.interp.check_member_access(owner, fn.visibility, fn.is_protected, member, node)
+                return Value("static_method", StaticMethod(fn, owner))
             if member in AUTO_PROPS:
                 return self.eval_auto_prop(target, member, node)
             raise self._err(f"'{inst.cls.name}' instance has no field or method '{member}'", node)
+
+        # Struct instance fields & methods
+        if target.kind == "struct_instance":
+            si: OlitinStructInstance = target.data
+            if member in si.fields:
+                b = si.fields[member]
+                self.interp.check_member_access(b.owner_class or si.struct, b.visibility, b.is_protected, member, node)
+                return b.value
+            found = si.struct.lookup_method(member)
+            if found is not None:
+                fn, owner = found
+                self.interp.check_member_access(owner, fn.visibility, fn.is_protected, member, node)
+                return Value("method", BoundMethod(si, fn, owner))
+            sf = si.struct.lookup_static_field(member)
+            if sf is not None:
+                binding, owner = sf
+                self.interp.check_member_access(owner, binding.visibility, binding.is_protected, member, node)
+                return binding.value
+            sm = si.struct.lookup_static_method(member)
+            if sm is not None:
+                fn, owner = sm
+                self.interp.check_member_access(owner, fn.visibility, fn.is_protected, member, node)
+                return Value("static_method", StaticMethod(fn, owner))
+            if member in AUTO_PROPS:
+                return self.eval_auto_prop(target, member, node)
+            raise self._err(f"'{si.struct.name}' struct has no field or method '{member}'", node)
 
         # TaskHandle convenient methods (`t.cancel()`, `t.wake()`, `t.join()`, `t.isCancelled`, etc.)
         if target.kind == "task":

@@ -1,4 +1,4 @@
-"""Execute Olitin v0.5.1 programs with Level-1 fast-path optimizations."""
+"""Execute Olitin v0.5.3 programs: OOP tags, struct, enum, defer, lambdas, null operators, and fast loops."""
 
 import math
 from pathlib import Path
@@ -15,8 +15,10 @@ from olitin.ast import (
     ContinueStmt,
     ConvertExpr,
     Declare,
+    DeferStmt,
     DelayExpr,
     DoStmt,
+    EnumDecl,
     Expr,
     ExprStmt,
     ForInStmt,
@@ -35,6 +37,7 @@ from olitin.ast import (
     RootExpr,
     SelfReturnStmt,
     Stmt,
+    StructDecl,
     SuperExpr,
     SwitchStmt,
     TableExpr,
@@ -53,12 +56,17 @@ from olitin.pybridge import import_python_module, olitin_to_py, py_to_olitin
 from olitin.stdlib import AUTO_PROPS, StdLib
 from olitin.values import (
     BoundMethod,
+    EnumMember,
     FALSE,
     NULL,
     OlitinClass,
+    OlitinEnum,
     OlitinFunc,
     OlitinInstance,
+    OlitinStruct,
+    OlitinStructInstance,
     PyObjectValue,
+    StaticMethod,
     SuperRef,
     TRUE,
     Table,
@@ -67,6 +75,7 @@ from olitin.values import (
     TaskHandle,
     VOID,
     Value,
+    clone_if_struct,
     convert_number_raw,
     first_value,
     format_binding,
@@ -77,6 +86,9 @@ from olitin.values import (
     unpack_values,
     values_equal,
 )
+
+_YELLOW = "\033[38;2;250;204;21m"
+_RESET = "\033[0m"
 
 
 class _ReturnSignal(Exception):
@@ -115,7 +127,7 @@ class _PendingSelfReturn:
 
 
 class Binding:
-    __slots__ = ("value", "const", "locked_type", "visibility", "no_nullable")
+    __slots__ = ("value", "const", "locked_type", "visibility", "no_nullable", "is_protected", "owner_class")
 
     def __init__(
         self,
@@ -124,12 +136,16 @@ class Binding:
         locked_type: str | None,
         visibility: str = "global",
         no_nullable: bool = False,
+        is_protected: bool = False,
+        owner_class=None,
     ):
         self.value = value
         self.const = const
         self.locked_type = locked_type
         self.visibility = visibility
         self.no_nullable = no_nullable
+        self.is_protected = is_protected
+        self.owner_class = owner_class
 
 
 class Scope:
@@ -156,6 +172,51 @@ class Scope:
 
 
 _PARENT_NUM_RE = re.compile(r"^Parent([1-9][0-9]*)?$")
+
+
+def _make_cache_key(val: Value):
+    """Build a hashable cache key for `@Cache`, or return None if unhashable."""
+    k = val.kind
+    if k in ("int", "float", "string", "bool", "null", "void", "color"):
+        return (k, val.data)
+    if k == "enum_member":
+        return (k, id(val.data))
+    if k == "struct_instance":
+        si: OlitinStructInstance = val.data
+        items = []
+        for fn_k, b in sorted(si.fields.items()):
+            sub = _make_cache_key(b.value)
+            if sub is None:
+                return None
+            items.append((fn_k, sub))
+        return (k, id(si.struct), tuple(items))
+    return None
+
+
+def _build_call_cache_key(args: list[Value], kwargs: dict[str, Value], instance=None):
+    parts = []
+    if instance is not None:
+        if isinstance(instance, OlitinStructInstance):
+            sk = _make_cache_key(Value("struct_instance", instance))
+            if sk is None:
+                return None
+            parts.append(sk)
+        else:
+            parts.append(("inst", id(instance)))
+    for a in args:
+        ak = _make_cache_key(first_value(a) if a.kind == "multi" else a)
+        if ak is None:
+            return None
+        parts.append(ak)
+    if kwargs:
+        kw_parts = []
+        for k in sorted(kwargs.keys()):
+            vk = _make_cache_key(kwargs[k])
+            if vk is None:
+                return None
+            kw_parts.append((k, vk))
+        parts.append(("kw", tuple(kw_parts)))
+    return tuple(parts)
 
 
 # --- Static block analysis (cached per AST block for zero-overhead fast loops) ---
@@ -223,19 +284,24 @@ def _expr_scan(expr) -> tuple[bool, bool]:
         c = False
         for part in expr.parts:
             if part[0] == "code":
-                us, cs = _analyze_stmts(part[1])
+                us, cs, _ = _analyze_stmts(part[1])
                 u = u or us
                 c = c or cs
         return u, c
     return True, True
 
 
-def _analyze_stmts(stmts: list[Stmt]) -> tuple[bool, bool]:
-    """Return (needs_scope, has_closure) for a block of statements."""
+def _analyze_stmts(stmts: list[Stmt]) -> tuple[bool, bool, bool]:
+    """Return (needs_scope, has_closure, has_direct_defer) for a block of statements."""
     needs_scope = False
     has_closure = False
+    has_direct_defer = False
     for s in stmts:
         t = type(s)
+        if t is DeferStmt:
+            needs_scope = True
+            has_direct_defer = True
+            continue
         if t is Declare:
             if s.visibility == "local":
                 needs_scope = True
@@ -267,25 +333,25 @@ def _analyze_stmts(stmts: list[Stmt]) -> tuple[bool, bool]:
                 u, c = _expr_scan(br.condition)
                 needs_scope = needs_scope or u
                 has_closure = has_closure or c
-                us, cs = _analyze_stmts(br.body)
+                us, cs, _ = _analyze_stmts(br.body)
                 needs_scope = needs_scope or us
                 has_closure = has_closure or cs
             if s.else_body:
-                us, cs = _analyze_stmts(s.else_body)
+                us, cs, _ = _analyze_stmts(s.else_body)
                 needs_scope = needs_scope or us
                 has_closure = has_closure or cs
         elif t is WhileStmt:
             u, c = _expr_scan(s.condition)
             needs_scope = needs_scope or u
             has_closure = has_closure or c
-            us, cs = _analyze_stmts(s.body)
+            us, cs, _ = _analyze_stmts(s.body)
             needs_scope = needs_scope or us
             has_closure = has_closure or cs
         elif t is DoStmt:
-            us, cs = _analyze_stmts(s.body)
+            us, cs, _ = _analyze_stmts(s.body)
             needs_scope = needs_scope or us
             has_closure = has_closure or cs
-        elif t is FuncDecl or t is ClassDecl:
+        elif t is FuncDecl or t is ClassDecl or t is StructDecl or t is EnumDecl:
             if s.visibility == "local":
                 needs_scope = True
             has_closure = True
@@ -293,13 +359,12 @@ def _analyze_stmts(stmts: list[Stmt]) -> tuple[bool, bool]:
             if s.visibility == "local":
                 needs_scope = True
         else:
-            # Conservative fallback for RepeatStmt, ForNumericStmt, ForInStmt, SwitchStmt, TryStmt, WithStmt, ThrowStmt
             needs_scope = True
             has_closure = True
-    return needs_scope, has_closure
+    return needs_scope, has_closure, has_direct_defer
 
 
-def _get_block_flags(node, stmts: list[Stmt]) -> tuple[bool, bool]:
+def _get_block_flags(node, stmts: list[Stmt]) -> tuple[bool, bool, bool]:
     flags = getattr(node, "_block_flags", None)
     if flags is None:
         flags = _analyze_stmts(stmts)
@@ -315,12 +380,14 @@ class Interpreter:
         stdin=None,
         sleep_fn=None,
         *,
+        stderr=None,
         _shared_runtime: dict | None = None,
         _root_scope: Scope | None = None,
         _task_handle: TaskHandle | None = None,
     ):
         self.filename = filename
         self.stdout = sys.stdout if stdout is None else stdout
+        self.stderr = sys.stderr if stderr is None else stderr
         self.stdin = sys.stdin if stdin is None else stdin
         self.sleep_fn = sleep_fn
 
@@ -345,7 +412,9 @@ class Interpreter:
         self.current_task = TaskHandle("main") if _task_handle is None else _task_handle
         self._active_tags: set[str] = set()
         self._deferred_return: list[Value] | None = None
-        self._this_stack: list[tuple[OlitinInstance, OlitinClass]] = []
+        self._this_stack: list[tuple[object, object]] = []
+        self._caller_class_stack: list[object] = []
+        self._defer_stacks: list[list[tuple[list[Stmt], Scope]]] = []
 
     @property
     def env(self) -> dict[str, Binding]:
@@ -363,15 +432,53 @@ class Interpreter:
             stdout=self.stdout,
             stdin=self.stdin,
             sleep_fn=self.sleep_fn,
+            stderr=self.stderr,
             _shared_runtime=self._runtime,
             _root_scope=root_scope,
             _task_handle=task_handle,
         )
 
+    def warn_deprecated(self, name: str, msg: str = "") -> None:
+        detail = f": {msg}" if msg else ""
+        try:
+            use_color = hasattr(self.stderr, "isatty") and self.stderr.isatty()
+        except Exception:
+            use_color = False
+        text = f"[Deprecated] '{name}' is deprecated{detail}"
+        if use_color:
+            print(f"{_YELLOW}{text}{_RESET}", file=self.stderr)
+        else:
+            print(text, file=self.stderr)
+
+    def check_member_access(self, owner_cls, visibility: str, is_protected: bool, member_name: str, node) -> None:
+        if visibility != "local" and not is_protected:
+            return
+        caller_cls = self._caller_class_stack[-1] if self._caller_class_stack else None
+        if visibility == "local":
+            if caller_cls is not owner_cls:
+                raise OlitinError(
+                    f"cannot access private (local) member '{member_name}' of '{owner_cls.name}'",
+                    node.line,
+                    node.column,
+                    self.filename,
+                )
+            return
+        if is_protected:
+            if caller_cls is owner_cls:
+                return
+            if isinstance(caller_cls, OlitinClass) and isinstance(owner_cls, OlitinClass) and caller_cls.is_subclass_of(owner_cls):
+                return
+            raise OlitinError(
+                f"cannot access @Protected member '{member_name}' of '{owner_cls.name}'",
+                node.line,
+                node.column,
+                self.filename,
+            )
+
     def run(self, program: Program, *, wait_for_tasks: bool = True) -> Value:
         result = VOID
         try:
-            self._run_block(program.statements, self.root_scope, catch_return=True)
+            self._run_block(program.statements, self.root_scope, catch_return=True, enable_defer=True)
         except TaskCancelledSignal:
             self.current_task.mark_done(NULL)
             return NULL
@@ -422,6 +529,12 @@ class Interpreter:
         val = first_value(value) if value.kind == "multi" else value
         if val.kind == "instance":
             found = val.data.cls.lookup_method("tostring")
+            if found is not None and node is not None:
+                fn, owner = found
+                res = self.call_value(Value("method", BoundMethod(val.data, fn, owner)), [], node)
+                return interpolate(first_value(res))
+        elif val.kind == "struct_instance":
+            found = val.data.struct.lookup_method("tostring")
             if found is not None and node is not None:
                 fn, owner = found
                 res = self.call_value(Value("method", BoundMethod(val.data, fn, owner)), [], node)
@@ -487,7 +600,7 @@ class Interpreter:
             )
             exported: Value | None = None
             try:
-                mod_interp._run_block(program.statements, mod_interp.root_scope, catch_return=False)
+                mod_interp._run_block(program.statements, mod_interp.root_scope, catch_return=False, enable_defer=True)
             except _ReturnSignal as sig:
                 exported = sig.packed if sig.values else NULL
 
@@ -520,7 +633,7 @@ class Interpreter:
             try:
                 exported: Value | None = None
                 try:
-                    sub._run_block(program.statements, sub.root_scope, catch_return=False)
+                    sub._run_block(program.statements, sub.root_scope, catch_return=False, enable_defer=True)
                 except _ReturnSignal as sig:
                     exported = sig.packed if sig.values else NULL
                 if exported is None:
@@ -581,6 +694,20 @@ class Interpreter:
         th.start()
         return Value("task", handle)
 
+    # --- Defer Flush Helper ---
+
+    def _flush_defers(self, defer_list: list[tuple[list[Stmt], Scope]]) -> None:
+        while defer_list:
+            d_body, d_scope = defer_list.pop()
+            saved = self.scope
+            self.scope = d_scope
+            try:
+                self._run_stmts_in_current_scope(d_body)
+            except (_ReturnSignal, _SelfReturnSignal, _BreakSignal, _ContinueSignal):
+                pass
+            finally:
+                self.scope = saved
+
     # --- Block & Statement Execution (Fast-Path Optimized) ---
 
     def _run_stmts_in_current_scope(self, statements: list[Stmt]) -> _PendingSelfReturn | None:
@@ -602,8 +729,10 @@ class Interpreter:
                         raise _ReturnSignal([])
                     if len(stmt.values) == 1:
                         v = self._eval(stmt.values[0])
-                        raise _ReturnSignal(list(v.data.values) if v.kind == "multi" else [v])
-                    raise _ReturnSignal(self._eval_expr_list(stmt.values))
+                        if v.kind == "multi":
+                            raise _ReturnSignal([clone_if_struct(x) for x in v.data.values])
+                        raise _ReturnSignal([clone_if_struct(v)])
+                    raise _ReturnSignal([clone_if_struct(x) for x in self._eval_expr_list(stmt.values)])
                 if t is ExprStmt:
                     try:
                         self._eval(stmt.expr)
@@ -632,18 +761,21 @@ class Interpreter:
         block_scope: Scope,
         *,
         catch_return: bool = False,
+        enable_defer: bool = True,
     ) -> _PendingSelfReturn | None:
         saved_scope = self.scope
         self.scope = block_scope
-        if not catch_return:
-            try:
-                return self._run_stmts_in_current_scope(statements)
-            finally:
-                self.scope = saved_scope
+        defer_list: list[tuple[list[Stmt], Scope]] | None = None
+        if enable_defer:
+            defer_list = []
+            self._defer_stacks.append(defer_list)
 
-        task = self.current_task
-        pending: _PendingSelfReturn | None = None
         try:
+            if not catch_return:
+                return self._run_stmts_in_current_scope(statements)
+
+            task = self.current_task
+            pending: _PendingSelfReturn | None = None
             for stmt in statements:
                 if task._cancelled:
                     raise TaskCancelledSignal()
@@ -657,6 +789,10 @@ class Interpreter:
                     continue
             return pending
         finally:
+            if defer_list is not None:
+                self._defer_stacks.pop()
+                if defer_list:
+                    self._flush_defers(defer_list)
             self.scope = saved_scope
 
     def _statement(self, stmt: Stmt, incoming: _PendingSelfReturn | None) -> _PendingSelfReturn | None:
@@ -683,18 +819,23 @@ class Interpreter:
                     raise _ReturnSignal([])
                 if len(stmt.values) == 1:
                     v = self._eval(stmt.values[0])
-                    raise _ReturnSignal(list(v.data.values) if v.kind == "multi" else [v])
-                raise _ReturnSignal(self._eval_expr_list(stmt.values))
+                    if v.kind == "multi":
+                        raise _ReturnSignal([clone_if_struct(x) for x in v.data.values])
+                    raise _ReturnSignal([clone_if_struct(v)])
+                raise _ReturnSignal([clone_if_struct(x) for x in self._eval_expr_list(stmt.values)])
             if t is SelfReturnStmt:
                 if not stmt.values:
                     raise _SelfReturnSignal(False, [])
-                raise _SelfReturnSignal(True, self._eval_expr_list(stmt.values))
+                raise _SelfReturnSignal(True, [clone_if_struct(x) for x in self._eval_expr_list(stmt.values)])
             if t is BreakStmt:
                 raise _BreakSignal()
             if t is ContinueStmt:
                 raise _ContinueSignal()
             if t is DoStmt:
                 return self._do_stmt(stmt)
+            if t is DeferStmt:
+                self._defer_stmt(stmt)
+                return None
             if t is SwitchStmt:
                 return self._switch_stmt(stmt)
             if t is RepeatStmt:
@@ -706,6 +847,12 @@ class Interpreter:
                 return None
             if t is ClassDecl:
                 self._class_decl(stmt, ())
+                return None
+            if t is StructDecl:
+                self._struct_decl(stmt, ())
+                return None
+            if t is EnumDecl:
+                self._enum_decl(stmt, ())
                 return None
             if t is PyImportStmt:
                 self._pyimport_stmt(stmt)
@@ -741,6 +888,9 @@ class Interpreter:
                 return None
             if t is DoStmt:
                 return self._do_stmt(stmt)
+            if t is DeferStmt:
+                self._defer_stmt(stmt)
+                return None
             if t is IfStmt:
                 return self._if_stmt(stmt)
             if t is SwitchStmt:
@@ -759,6 +909,12 @@ class Interpreter:
             if t is ClassDecl:
                 self._class_decl(stmt, tags)
                 return None
+            if t is StructDecl:
+                self._struct_decl(stmt, tags)
+                return None
+            if t is EnumDecl:
+                self._enum_decl(stmt, tags)
+                return None
             if t is PyImportStmt:
                 self._pyimport_stmt(stmt)
                 return None
@@ -772,11 +928,11 @@ class Interpreter:
             if t is ReturnStmt:
                 if not stmt.values:
                     raise _ReturnSignal([])
-                raise _ReturnSignal(self._eval_expr_list(stmt.values))
+                raise _ReturnSignal([clone_if_struct(x) for x in self._eval_expr_list(stmt.values)])
             if t is SelfReturnStmt:
                 if not stmt.values:
                     raise _SelfReturnSignal(False, [])
-                raise _SelfReturnSignal(True, self._eval_expr_list(stmt.values))
+                raise _SelfReturnSignal(True, [clone_if_struct(x) for x in self._eval_expr_list(stmt.values)])
             if t is BreakStmt:
                 raise _BreakSignal()
             if t is ContinueStmt:
@@ -785,6 +941,11 @@ class Interpreter:
         finally:
             self._active_tags = prev_tags
             self._deferred_return = prev_deferred
+
+    def _defer_stmt(self, stmt: DeferStmt) -> None:
+        if not self._defer_stacks:
+            raise OlitinError("'defer' has no enclosing block", stmt.line, stmt.column, self.filename)
+        self._defer_stacks[-1].append((stmt.body, self.scope))
 
     def _eval_expr_list(self, exprs: list[Expr]) -> list[Value]:
         n = len(exprs)
@@ -825,6 +986,7 @@ class Interpreter:
             if no_nullable:
                 raise OlitinError(f"cannot set '{name}' to null, it is marked @NoNullable", line, column, self.filename)
             return NULL
+        value = clone_if_struct(value)
         if locked_type is None:
             return value
         if value.kind == locked_type:
@@ -884,12 +1046,11 @@ class Interpreter:
             )
 
     def _assign_fast(self, stmt: Assign) -> None:
-        """Ultra-fast path for single-target tagless assignments (`x -= 1`, `toplam += i`, `x = val`)."""
+        """Ultra-fast path for single-target tagless assignments (`x -= 1`, `toplam += i`, `x = val`, `x ??= val`)."""
         targets = stmt.targets
         if len(targets) == 1 and len(stmt.values) == 1 and type(targets[0]) is Name:
             name_node: Name = targets[0]
             op = stmt.op
-            # Resolve binding fast
             scope = self.scope
             binding = scope.bindings.get(name_node.name)
             if binding is None:
@@ -898,6 +1059,15 @@ class Interpreter:
                     raise OlitinError(f"'{name_node.name}' is not defined", name_node.line, name_node.column, self.filename)
             if binding.const:
                 raise OlitinError(f"cannot change '{name_node.name}', it is const", stmt.line, stmt.column, self.filename)
+
+            if op == "??=":
+                if binding.value.kind not in ("null", "void"):
+                    return
+                rhs = first_value(self._eval(stmt.values[0]))
+                binding.value = self._coerce_and_validate(
+                    name_node.name, rhs, binding.locked_type, binding.no_nullable, stmt.values[0].line, stmt.values[0].column
+                )
+                return
 
             try:
                 rhs = self._eval(stmt.values[0])
@@ -916,7 +1086,7 @@ class Interpreter:
 
             if op == "=":
                 if binding.locked_type is None and not binding.no_nullable and rhs.kind != "void":
-                    binding.value = rhs
+                    binding.value = clone_if_struct(rhs)
                     return
                 binding.value = self._coerce_and_validate(
                     name_node.name, rhs, binding.locked_type, binding.no_nullable, stmt.values[0].line, stmt.values[0].column
@@ -997,7 +1167,13 @@ class Interpreter:
             if container.kind == "pyobject":
                 py_obj = container.data.obj
                 py_key = olitin_to_py(key, self, target)
-                new_val = rhs if op == "=" else self._apply_compound(op, py_to_olitin(py_obj[py_key]), rhs, stmt)
+                cur_val = py_to_olitin(py_obj[py_key]) if op != "=" else NULL
+                if op == "??=":
+                    if cur_val.kind not in ("null", "void"):
+                        return
+                    new_val = rhs
+                else:
+                    new_val = rhs if op == "=" else self._apply_compound(op, cur_val, rhs, stmt)
                 try:
                     py_obj[py_key] = olitin_to_py(new_val, self, stmt)
                 except Exception as err:
@@ -1006,7 +1182,12 @@ class Interpreter:
             if container.kind != "table":
                 raise OlitinError(f"cannot index {phrase(container.kind)}", target.line, target.column, self.filename)
             table: Table = container.data
-            new_val = rhs if op == "=" else self._apply_compound(op, table.get(key), rhs, stmt)
+            if op == "??=":
+                if table.get(key).kind not in ("null", "void"):
+                    return
+                new_val = clone_if_struct(rhs)
+            else:
+                new_val = clone_if_struct(rhs) if op == "=" else self._apply_compound(op, table.get(key), rhs, stmt)
             try:
                 table.set(key, new_val)
             except TableFrozenError as err:
@@ -1024,18 +1205,53 @@ class Interpreter:
                     raise OlitinError(f"'{target.member}' is not defined in that scope", target.line, target.column, self.filename)
                 self._assign_to_binding(target.member, binding, op, rhs, stmt, val_node)
                 return
-            if container.kind == "instance":
-                inst: OlitinInstance = container.data
+            if container.kind in ("class", "struct"):
+                owner_type = container.data
+                sf = owner_type.lookup_static_field(target.member)
+                if sf is None:
+                    raise OlitinError(
+                        f"'{owner_type.name}' has no @Static field '{target.member}'",
+                        target.line,
+                        target.column,
+                        self.filename,
+                    )
+                binding, owner = sf
+                self.check_member_access(owner, binding.visibility, binding.is_protected, target.member, target)
+                self._assign_to_binding(target.member, binding, op, rhs, stmt, val_node)
+                return
+            if container.kind in ("instance", "struct_instance"):
+                inst = container.data
+                owner_type = inst.cls if container.kind == "instance" else inst.struct
                 if target.member in inst.fields:
-                    self._assign_to_binding(target.member, inst.fields[target.member], op, rhs, stmt, val_node)
+                    b = inst.fields[target.member]
+                    self.check_member_access(b.owner_class or owner_type, b.visibility, b.is_protected, target.member, target)
+                    self._assign_to_binding(target.member, b, op, rhs, stmt, val_node)
                     return
-                if op != "=":
-                    raise OlitinError(f"field '{target.member}' is not defined on '{inst.cls.name}'", target.line, target.column, self.filename)
-                inst.fields[target.member] = Binding(rhs, const=False, locked_type=None, visibility="global")
+                sf = owner_type.lookup_static_field(target.member)
+                if sf is not None:
+                    b, owner = sf
+                    self.check_member_access(owner, b.visibility, b.is_protected, target.member, target)
+                    self._assign_to_binding(target.member, b, op, rhs, stmt, val_node)
+                    return
+                if op not in ("=", "??="):
+                    raise OlitinError(f"field '{target.member}' is not defined on '{owner_type.name}'", target.line, target.column, self.filename)
+                inst.fields[target.member] = Binding(
+                    clone_if_struct(rhs),
+                    const=False,
+                    locked_type=None,
+                    visibility="global",
+                    owner_class=owner_type,
+                )
                 return
             if container.kind == "pyobject":
                 py_obj = container.data.obj
-                new_val = rhs if op == "=" else self._apply_compound(op, py_to_olitin(getattr(py_obj, target.member)), rhs, stmt)
+                if op == "??=":
+                    cur_v = py_to_olitin(getattr(py_obj, target.member, None))
+                    if cur_v.kind not in ("null", "void"):
+                        return
+                    new_val = rhs
+                else:
+                    new_val = rhs if op == "=" else self._apply_compound(op, py_to_olitin(getattr(py_obj, target.member)), rhs, stmt)
                 try:
                     setattr(py_obj, target.member, olitin_to_py(new_val, self, stmt))
                 except Exception as err:
@@ -1044,7 +1260,12 @@ class Interpreter:
             if container.kind == "table":
                 key = Value("string", target.member)
                 table: Table = container.data
-                new_val = rhs if op == "=" else self._apply_compound(op, table.get(key), rhs, stmt)
+                if op == "??=":
+                    if table.get(key).kind not in ("null", "void"):
+                        return
+                    new_val = clone_if_struct(rhs)
+                else:
+                    new_val = clone_if_struct(rhs) if op == "=" else self._apply_compound(op, table.get(key), rhs, stmt)
                 try:
                     table.set(key, new_val)
                 except TableFrozenError as err:
@@ -1059,7 +1280,12 @@ class Interpreter:
     ) -> None:
         if binding.const:
             raise OlitinError(f"cannot change '{name}', it is const", stmt.line, stmt.column, self.filename)
-        new_val = rhs if op == "=" else self._apply_compound(op, binding.value, rhs, stmt)
+        if op == "??=":
+            if binding.value.kind not in ("null", "void"):
+                return
+            new_val = rhs
+        else:
+            new_val = rhs if op == "=" else self._apply_compound(op, binding.value, rhs, stmt)
         binding.value = self._coerce_and_validate(
             name, new_val, binding.locked_type, binding.no_nullable, val_node.line, val_node.column
         )
@@ -1088,11 +1314,11 @@ class Interpreter:
             return
 
     def _do_stmt(self, stmt: DoStmt) -> _PendingSelfReturn | None:
-        needs_scope, _ = _get_block_flags(stmt, stmt.body)
+        needs_scope, _, has_defer = _get_block_flags(stmt, stmt.body)
         try:
-            if not needs_scope:
+            if not needs_scope and not has_defer:
                 return self._run_stmts_in_current_scope(stmt.body)
-            return self._run_block(stmt.body, Scope(parent=self.scope), catch_return=False)
+            return self._run_block(stmt.body, Scope(parent=self.scope), catch_return=False, enable_defer=has_defer)
         except _SelfReturnSignal as sig:
             return _PendingSelfReturn(sig.has_value, sig.values)
 
@@ -1111,11 +1337,11 @@ class Interpreter:
         if chosen_body is None:
             return None
 
-        needs_scope, _ = _get_block_flags(chosen_node, chosen_body)
+        needs_scope, _, has_defer = _get_block_flags(chosen_node, chosen_body)
         try:
-            if not needs_scope:
+            if not needs_scope and not has_defer:
                 return self._run_stmts_in_current_scope(chosen_body)
-            return self._run_block(chosen_body, Scope(parent=self.scope), catch_return=False)
+            return self._run_block(chosen_body, Scope(parent=self.scope), catch_return=False, enable_defer=has_defer)
         except _SelfReturnSignal as sig:
             return _PendingSelfReturn(sig.has_value, sig.values)
 
@@ -1134,7 +1360,7 @@ class Interpreter:
         if chosen_body is None:
             return None
         try:
-            return self._run_block(chosen_body, Scope(parent=self.scope), catch_return=False)
+            return self._run_block(chosen_body, Scope(parent=self.scope), catch_return=False, enable_defer=True)
         except _BreakSignal:
             return None
         except _SelfReturnSignal as sig:
@@ -1144,10 +1370,10 @@ class Interpreter:
         task = self.current_task
         cond_expr = stmt.condition
         body = stmt.body
-        needs_scope, _ = _get_block_flags(stmt, body)
+        needs_scope, _, has_defer = _get_block_flags(stmt, body)
         last_pending: _PendingSelfReturn | None = None
 
-        if not needs_scope:
+        if not needs_scope and not has_defer:
             while True:
                 cond_val = self._eval(cond_expr)
                 if cond_val is FALSE or (cond_val is not TRUE and not is_truthy(cond_val)):
@@ -1171,7 +1397,7 @@ class Interpreter:
             if task._cancelled:
                 raise TaskCancelledSignal()
             try:
-                last_pending = self._run_block(body, Scope(parent=self.scope), catch_return=False)
+                last_pending = self._run_block(body, Scope(parent=self.scope), catch_return=False, enable_defer=has_defer)
             except _BreakSignal:
                 break
             except _ContinueSignal:
@@ -1188,7 +1414,7 @@ class Interpreter:
                 raise TaskCancelledSignal()
             loop_scope = Scope(parent=self.scope)
             try:
-                last_pending = self._run_block(stmt.body, loop_scope, catch_return=False)
+                last_pending = self._run_block(stmt.body, loop_scope, catch_return=False, enable_defer=True)
             except _BreakSignal:
                 break
             except _ContinueSignal:
@@ -1221,11 +1447,10 @@ class Interpreter:
         cur, stop, step = start_v.data, stop_v.data, step_v.data
         body = stmt.body
         task = self.current_task
-        needs_scope, has_closure = _get_block_flags(stmt, body)
+        needs_scope, has_closure, has_defer = _get_block_flags(stmt, body)
         last_pending: _PendingSelfReturn | None = None
 
-        # Fast path: no closures & no inner locals -> reuse ONE Scope and ONE Binding in-place!
-        if not needs_scope and not has_closure:
+        if not needs_scope and not has_closure and not has_defer:
             iter_scope = Scope(parent=self.scope)
             loop_binding = Binding(NULL, const=False, locked_type=None, visibility="local")
             iter_scope.bindings[stmt.var_name] = loop_binding
@@ -1289,7 +1514,7 @@ class Interpreter:
             val = make_int(int(cur)) if use_int else Value("float", float(cur))
             iter_scope.bindings[stmt.var_name] = Binding(val, const=False, locked_type=None, visibility="local")
             try:
-                last_pending = self._run_block(body, iter_scope, catch_return=False)
+                last_pending = self._run_block(body, iter_scope, catch_return=False, enable_defer=has_defer)
             except _BreakSignal:
                 break
             except _ContinueSignal:
@@ -1312,10 +1537,10 @@ class Interpreter:
                     raise TaskCancelledSignal()
                 iter_scope = Scope(parent=self.scope)
                 for idx, vname in enumerate(stmt.var_names):
-                    val = row[idx] if idx < len(row) else NULL
+                    val = clone_if_struct(row[idx]) if idx < len(row) else NULL
                     iter_scope.bindings[vname] = Binding(val, const=False, locked_type=None, visibility="local")
                 try:
-                    last_pending = self._run_block(stmt.body, iter_scope, catch_return=False)
+                    last_pending = self._run_block(stmt.body, iter_scope, catch_return=False, enable_defer=True)
                 except _BreakSignal:
                     break
                 except _ContinueSignal:
@@ -1335,6 +1560,14 @@ class Interpreter:
                     yield row
 
             return step_iter(gen())
+
+        if it_val.kind == "enum":
+            en: OlitinEnum = it_val.data
+            if len(stmt.var_names) == 1:
+                rows = [[Value("enum_member", em)] for em in en.order]
+            else:
+                rows = [[Value("string", em.name), Value("enum_member", em)] for em in en.order]
+            return step_iter(rows)
 
         if it_val.kind == "table":
             tbl: Table = it_val.data
@@ -1369,7 +1602,7 @@ class Interpreter:
 
             return step_iter(py_gen())
 
-        if it_val.kind in ("function", "method", "builtin"):
+        if it_val.kind in ("function", "method", "static_method", "builtin"):
             def fn_gen():
                 while True:
                     res = self.call_value(it_val, [], stmt)
@@ -1382,49 +1615,242 @@ class Interpreter:
 
         raise OlitinError(f"cannot iterate over {phrase(it_val.kind)}", stmt.iterable.line, stmt.iterable.column, self.filename)
 
-    def _func_decl(self, stmt: FuncDecl, tags) -> None:
-        target_scope = self.scope if stmt.visibility == "local" else self.root_scope
-        fn = OlitinFunc(
+    def _build_olitin_func(self, stmt: FuncDecl, tags) -> OlitinFunc:
+        tag_set = set(tags)
+        is_cached = "Cache" in tag_set
+        deprecated_msg = stmt.tag_args.get("Deprecated", "") if "Deprecated" in tag_set else None
+        return OlitinFunc(
             name=stmt.name,
             params=stmt.params,
             body=stmt.body,
             closure=self.scope,
             return_type=stmt.return_type,
             is_void=stmt.is_void,
-            no_nullable="NoNullable" in tags,
+            no_nullable="NoNullable" in tag_set,
+            visibility=stmt.visibility,
+            is_override="Override" in tag_set,
+            is_final="Final" in tag_set,
+            is_abstract="Abstract" in tag_set,
+            is_static="Static" in tag_set,
+            is_protected="Protected" in tag_set,
+            is_cached=is_cached,
+            deprecated_msg=deprecated_msg,
+            cache={} if is_cached else None,
         )
+
+    def _func_decl(self, stmt: FuncDecl, tags) -> None:
+        tag_set = set(tags)
+        for bad in ("Override", "Final", "Abstract", "Static", "Protected"):
+            if bad in tag_set:
+                raise OlitinError(f"@{bad} can only be used inside a class or struct", stmt.line, stmt.column, self.filename)
+        target_scope = self.scope if stmt.visibility == "local" else self.root_scope
+        fn = self._build_olitin_func(stmt, tag_set)
         target_scope.bindings[stmt.name] = Binding(Value("function", fn), const=False, locked_type=None, visibility=stmt.visibility)
 
     def _class_decl(self, stmt: ClassDecl, tags) -> None:
+        tag_set = set(tags)
         parent_cls: OlitinClass | None = None
         if stmt.parent_name is not None:
             b = self.scope.resolve_binding(stmt.parent_name)
             if b is None or b.value.kind != "class":
                 raise OlitinError(f"parent class '{stmt.parent_name}' is not defined", stmt.line, stmt.column, self.filename)
             parent_cls = b.value.data
+            if parent_cls.is_final:
+                raise OlitinError(f"cannot extend @Final class '{parent_cls.name}'", stmt.line, stmt.column, self.filename)
+
+        is_final = "Final" in tag_set
+        is_abstract = "Abstract" in tag_set
+        if is_final and is_abstract:
+            raise OlitinError(f"class '{stmt.name}' cannot be both @Final and @Abstract", stmt.line, stmt.column, self.filename)
+        deprecated_msg = stmt.tag_args.get("Deprecated", "") if "Deprecated" in tag_set else None
+
+        instance_fields: list[Declare] = []
+        static_field_decls: list[Declare] = []
+        for f in stmt.fields:
+            ftags = set(f.tags)
+            if "Static" in ftags:
+                static_field_decls.append(f)
+            else:
+                instance_fields.append(f)
 
         methods: dict[str, OlitinFunc] = {}
+        static_methods: dict[str, OlitinFunc] = {}
+        own_abstract: set[str] = set()
+
         for m in stmt.methods:
             m_tags = set(m.tags)
-            methods[m.name] = OlitinFunc(
-                name=m.name,
-                params=m.params,
-                body=m.body,
-                closure=self.scope,
-                return_type=m.return_type,
-                is_void=m.is_void,
-                no_nullable="NoNullable" in m_tags,
+            fn = self._build_olitin_func(m, m_tags)
+
+            if fn.is_static:
+                if fn.is_override or fn.is_abstract or fn.is_final:
+                    raise OlitinError(
+                        f"@Static method '{m.name}' cannot be combined with @Override, @Abstract, or @Final",
+                        m.line,
+                        m.column,
+                        self.filename,
+                    )
+                static_methods[m.name] = fn
+                continue
+
+            if fn.is_abstract and fn.is_final:
+                raise OlitinError(f"method '{m.name}' cannot be both @Abstract and @Final", m.line, m.column, self.filename)
+
+            parent_hit = parent_cls.lookup_method(m.name) if parent_cls is not None else None
+            if parent_hit is not None:
+                parent_fn, parent_owner = parent_hit
+                if parent_fn.is_final:
+                    raise OlitinError(
+                        f"cannot override @Final method '{m.name}' from '{parent_owner.name}'",
+                        m.line,
+                        m.column,
+                        self.filename,
+                    )
+            elif fn.is_override:
+                raise OlitinError(
+                    f"method '{m.name}' marked @Override does not override any method in parent class",
+                    m.line,
+                    m.column,
+                    self.filename,
+                )
+
+            if fn.is_abstract:
+                own_abstract.add(m.name)
+                is_abstract = True
+
+            methods[m.name] = fn
+
+        remaining_abstract: set[str] = set(parent_cls.abstract_methods) if parent_cls is not None else set()
+        for mname, fn in methods.items():
+            if not fn.is_abstract:
+                remaining_abstract.discard(mname)
+        remaining_abstract |= own_abstract
+
+        if remaining_abstract and not is_abstract:
+            missing = ", ".join(sorted(remaining_abstract))
+            raise OlitinError(
+                f"class '{stmt.name}' must implement @Abstract method(s): {missing}",
+                stmt.line,
+                stmt.column,
+                self.filename,
             )
 
         cls = OlitinClass(
             name=stmt.name,
             parent=parent_cls,
-            fields=stmt.fields,
+            fields=instance_fields,
             methods=methods,
             closure=self.scope,
+            is_final=is_final,
+            is_abstract=is_abstract,
+            deprecated_msg=deprecated_msg,
+            static_fields={},
+            static_methods=static_methods,
+            abstract_methods=remaining_abstract,
         )
+
+        # Evaluate @Static fields once at class definition time
+        self._caller_class_stack.append(cls)
+        try:
+            for sf_decl in static_field_decls:
+                ftags = set(sf_decl.tags)
+                no_nullable = "NoNullable" in ftags
+                is_protected = "Protected" in ftags
+                raw_values = self._eval_expr_list(sf_decl.values) if sf_decl.values is not None else []
+                for idx, fname in enumerate(sf_decl.names):
+                    raw = raw_values[idx] if idx < len(raw_values) else NULL
+                    val = self._coerce_and_validate(fname, raw, sf_decl.type_name, no_nullable, sf_decl.line, sf_decl.column)
+                    cls.static_fields[fname] = Binding(
+                        value=val,
+                        const=sf_decl.const,
+                        locked_type=sf_decl.type_name,
+                        visibility=sf_decl.visibility,
+                        no_nullable=no_nullable,
+                        is_protected=is_protected,
+                        owner_class=cls,
+                    )
+        finally:
+            self._caller_class_stack.pop()
+
         target_scope = self.scope if stmt.visibility == "local" else self.root_scope
         target_scope.bindings[stmt.name] = Binding(Value("class", cls), const=False, locked_type=None, visibility=stmt.visibility)
+
+    def _struct_decl(self, stmt: StructDecl, tags) -> None:
+        tag_set = set(tags)
+        deprecated_msg = stmt.tag_args.get("Deprecated", "") if "Deprecated" in tag_set else None
+
+        instance_fields: list[Declare] = []
+        static_field_decls: list[Declare] = []
+        for f in stmt.fields:
+            if "Static" in f.tags:
+                static_field_decls.append(f)
+            else:
+                instance_fields.append(f)
+
+        methods: dict[str, OlitinFunc] = {}
+        static_methods: dict[str, OlitinFunc] = {}
+        for m in stmt.methods:
+            fn = self._build_olitin_func(m, m.tags)
+            if fn.is_override or fn.is_abstract:
+                raise OlitinError(f"struct '{stmt.name}' does not support @Override or @Abstract", m.line, m.column, self.filename)
+            if fn.is_static:
+                static_methods[m.name] = fn
+            else:
+                methods[m.name] = fn
+
+        st = OlitinStruct(
+            name=stmt.name,
+            fields=instance_fields,
+            methods=methods,
+            closure=self.scope,
+            deprecated_msg=deprecated_msg,
+            static_fields={},
+            static_methods=static_methods,
+        )
+
+        self._caller_class_stack.append(st)
+        try:
+            for sf_decl in static_field_decls:
+                ftags = set(sf_decl.tags)
+                no_nullable = "NoNullable" in ftags
+                raw_values = self._eval_expr_list(sf_decl.values) if sf_decl.values is not None else []
+                for idx, fname in enumerate(sf_decl.names):
+                    raw = raw_values[idx] if idx < len(raw_values) else NULL
+                    val = self._coerce_and_validate(fname, raw, sf_decl.type_name, no_nullable, sf_decl.line, sf_decl.column)
+                    st.static_fields[fname] = Binding(
+                        value=val,
+                        const=sf_decl.const,
+                        locked_type=sf_decl.type_name,
+                        visibility=sf_decl.visibility,
+                        no_nullable=no_nullable,
+                        owner_class=st,
+                    )
+        finally:
+            self._caller_class_stack.pop()
+
+        target_scope = self.scope if stmt.visibility == "local" else self.root_scope
+        target_scope.bindings[stmt.name] = Binding(Value("struct", st), const=False, locked_type=None, visibility=stmt.visibility)
+
+    def _enum_decl(self, stmt: EnumDecl, tags) -> None:
+        tag_set = set(tags)
+        deprecated_msg = stmt.tag_args.get("Deprecated", "") if "Deprecated" in tag_set else None
+        en = OlitinEnum(name=stmt.name, deprecated_msg=deprecated_msg)
+        next_auto = 1
+        for m in stmt.members:
+            if m.name in en.members:
+                raise OlitinError(f"duplicate enum member '{m.name}' in '{stmt.name}'", m.line, m.column, self.filename)
+            if m.value_expr is not None:
+                val = first_value(self._eval(m.value_expr))
+                if val.kind == "int":
+                    next_auto = val.data + 1
+            else:
+                val = make_int(next_auto)
+                next_auto += 1
+            em = EnumMember(enum=en, name=m.name, value=val)
+            en.members[m.name] = em
+            en.order.append(em)
+
+        target_scope = self.scope if stmt.visibility == "local" else self.root_scope
+        target_scope.bindings[stmt.name] = Binding(Value("enum", en), const=False, locked_type=None, visibility=stmt.visibility)
 
     def _pyimport_stmt(self, stmt: PyImportStmt) -> None:
         target_scope = self.scope if stmt.visibility == "local" else self.root_scope
@@ -1473,11 +1899,11 @@ class Interpreter:
                     if len(body) == 1 and type(body[0]) is ExprStmt and type(body[0].expr) is Name:
                         sub.scope = captured_scope
                         val = first_value(sub._eval(body[0].expr))
-                        if val.kind in ("function", "method", "builtin"):
+                        if val.kind in ("function", "method", "static_method", "builtin"):
                             res = sub.call_value(val, [], body[0])
                             handle.mark_done(result=res)
                             return
-                    sub._run_block(body, Scope(parent=captured_scope), catch_return=True)
+                    sub._run_block(body, Scope(parent=captured_scope), catch_return=True, enable_defer=True)
                 handle.mark_done(result=NULL)
             except TaskCancelledSignal:
                 handle.mark_done(result=NULL)
@@ -1497,7 +1923,7 @@ class Interpreter:
         pending: _PendingSelfReturn | None = None
         try:
             try:
-                pending = self._run_block(stmt.try_body, Scope(parent=self.scope), catch_return=False)
+                pending = self._run_block(stmt.try_body, Scope(parent=self.scope), catch_return=False, enable_defer=True)
             except _SelfReturnSignal as sig:
                 pending = _PendingSelfReturn(sig.has_value, sig.values)
             except OlitinError as err:
@@ -1508,13 +1934,13 @@ class Interpreter:
                     err_val = err.thrown_value if err.thrown_value is not None else Value("string", err.message)
                     catch_scope.bindings[stmt.catch_var] = Binding(err_val, const=False, locked_type=None, visibility="local")
                 try:
-                    pending = self._run_block(stmt.catch_body, catch_scope, catch_return=False)
+                    pending = self._run_block(stmt.catch_body, catch_scope, catch_return=False, enable_defer=True)
                 except _SelfReturnSignal as sig:
                     pending = _PendingSelfReturn(sig.has_value, sig.values)
         finally:
             if stmt.finally_body is not None:
                 try:
-                    self._run_block(stmt.finally_body, Scope(parent=self.scope), catch_return=False)
+                    self._run_block(stmt.finally_body, Scope(parent=self.scope), catch_return=False, enable_defer=True)
                 except _SelfReturnSignal:
                     pass
         return pending
@@ -1538,6 +1964,11 @@ class Interpreter:
             if found is not None:
                 fn, owner = found
                 bound_val = first_value(self.call_value(Value("method", BoundMethod(ctx.data, fn, owner)), [], stmt))
+        elif ctx.kind == "struct_instance":
+            found = ctx.data.struct.lookup_method("__enter")
+            if found is not None:
+                fn, owner = found
+                bound_val = first_value(self.call_value(Value("method", BoundMethod(ctx.data, fn, owner)), [], stmt))
         elif ctx.kind == "pyobject":
             py_obj = ctx.data.obj
             if hasattr(py_obj, "__enter__"):
@@ -1549,7 +1980,7 @@ class Interpreter:
         py_exc_info = (None, None, None)
         try:
             try:
-                pending = self._run_block(stmt.body, block_scope, catch_return=False)
+                pending = self._run_block(stmt.body, block_scope, catch_return=False, enable_defer=True)
             except _SelfReturnSignal as sig:
                 pending = _PendingSelfReturn(sig.has_value, sig.values)
             except OlitinError as err:
@@ -1571,6 +2002,11 @@ class Interpreter:
                 if found is not None:
                     fn, owner = found
                     self.call_value(Value("method", BoundMethod(ctx.data, fn, owner)), [caught_err], stmt)
+            elif ctx.kind == "struct_instance":
+                found = ctx.data.struct.lookup_method("__exit")
+                if found is not None:
+                    fn, owner = found
+                    self.call_value(Value("method", BoundMethod(ctx.data, fn, owner)), [caught_err], stmt)
             elif ctx.kind == "pyobject":
                 py_obj = ctx.data.obj
                 if hasattr(py_obj, "__exit__"):
@@ -1578,7 +2014,7 @@ class Interpreter:
 
         return pending
 
-    # --- Calling Functions, Methods, Classes, Super, and Python Callables ---
+    # --- Calling Functions, Methods, Classes, Structs, Super, and Python Callables ---
 
     def _instantiate_class(
         self,
@@ -1587,6 +2023,11 @@ class Interpreter:
         kwargs: dict[str, Value] | None,
         node,
     ) -> Value:
+        if cls.is_abstract:
+            raise OlitinError(f"cannot instantiate @Abstract class '{cls.name}'", node.line, node.column, self.filename)
+        if cls.deprecated_msg is not None:
+            self.warn_deprecated(cls.name, cls.deprecated_msg)
+
         inst = OlitinInstance(cls=cls)
         chain: list[OlitinClass] = []
         cur: OlitinClass | None = cls
@@ -1599,10 +2040,12 @@ class Interpreter:
             saved_scope = self.scope
             self.scope = c.closure
             self._this_stack.append((inst, c))
+            self._caller_class_stack.append(c)
             try:
                 for field_decl in c.fields:
-                    tags = set(field_decl.tags)
-                    no_nullable = "NoNullable" in tags
+                    ftags = set(field_decl.tags)
+                    no_nullable = "NoNullable" in ftags
+                    is_protected = "Protected" in ftags
                     raw_values = self._eval_expr_list(field_decl.values) if field_decl.values is not None else []
                     for idx, name in enumerate(field_decl.names):
                         raw = raw_values[idx] if idx < len(raw_values) else NULL
@@ -1613,8 +2056,11 @@ class Interpreter:
                             locked_type=field_decl.type_name,
                             visibility=field_decl.visibility,
                             no_nullable=no_nullable,
+                            is_protected=is_protected,
+                            owner_class=c,
                         )
             finally:
+                self._caller_class_stack.pop()
                 self._this_stack.pop()
                 self.scope = saved_scope
 
@@ -1627,6 +2073,65 @@ class Interpreter:
 
         return Value("instance", inst)
 
+    def _instantiate_struct(
+        self,
+        st: OlitinStruct,
+        args: list[Value],
+        kwargs: dict[str, Value] | None,
+        node,
+    ) -> Value:
+        if st.deprecated_msg is not None:
+            self.warn_deprecated(st.name, st.deprecated_msg)
+
+        inst = OlitinStructInstance(struct=st)
+        field_order: list[str] = []
+        saved_scope = self.scope
+        self.scope = st.closure
+        self._this_stack.append((inst, st))
+        self._caller_class_stack.append(st)
+        try:
+            for field_decl in st.fields:
+                ftags = set(field_decl.tags)
+                no_nullable = "NoNullable" in ftags
+                raw_values = self._eval_expr_list(field_decl.values) if field_decl.values is not None else []
+                for idx, name in enumerate(field_decl.names):
+                    raw = raw_values[idx] if idx < len(raw_values) else NULL
+                    val = self._coerce_and_validate(name, raw, field_decl.type_name, no_nullable, field_decl.line, field_decl.column)
+                    inst.fields[name] = Binding(
+                        value=val,
+                        const=field_decl.const,
+                        locked_type=field_decl.type_name,
+                        visibility=field_decl.visibility,
+                        no_nullable=no_nullable,
+                        owner_class=st,
+                    )
+                    field_order.append(name)
+        finally:
+            self._caller_class_stack.pop()
+            self._this_stack.pop()
+            self.scope = saved_scope
+
+        found = st.lookup_method("init")
+        if found is not None:
+            init_fn, owner = found
+            self._invoke_olitin_func(init_fn, args, kwargs or {}, node, instance=inst, owner_class=owner)
+        elif args or kwargs:
+            # Convenient default positional/keyword field constructor for structs (`Vec2(3, 4)` or `Vec2(x = 3, y = 4)`)!
+            kw = kwargs or {}
+            if len(args) > len(field_order):
+                raise OlitinError(f"struct '{st.name}' takes at most {len(field_order)} arguments", node.line, node.column, self.filename)
+            for idx, arg in enumerate(args):
+                fname = field_order[idx]
+                b = inst.fields[fname]
+                b.value = self._coerce_and_validate(fname, arg, b.locked_type, b.no_nullable, node.line, node.column)
+            for k, v in kw.items():
+                if k not in inst.fields:
+                    raise OlitinError(f"struct '{st.name}' has no field '{k}'", node.line, node.column, self.filename)
+                b = inst.fields[k]
+                b.value = self._coerce_and_validate(k, v, b.locked_type, b.no_nullable, node.line, node.column)
+
+        return Value("struct_instance", inst)
+
     def _invoke_olitin_func(
         self,
         fn: OlitinFunc,
@@ -1634,9 +2139,21 @@ class Interpreter:
         kwargs: dict[str, Value],
         node,
         *,
-        instance: OlitinInstance | None = None,
-        owner_class: OlitinClass | None = None,
+        instance=None,
+        owner_class=None,
     ) -> Value:
+        if fn.is_abstract:
+            raise OlitinError(f"cannot call @Abstract method '{fn.name}'", node.line, node.column, self.filename)
+        if fn.deprecated_msg is not None:
+            label = f"{owner_class.name}.{fn.name}" if owner_class is not None else fn.name
+            self.warn_deprecated(label, fn.deprecated_msg)
+
+        cache_key = None
+        if fn.is_cached and fn.cache is not None:
+            cache_key = _build_call_cache_key(args, kwargs, instance=instance)
+            if cache_key is not None and cache_key in fn.cache:
+                return clone_if_struct(fn.cache[cache_key])
+
         call_scope = Scope(parent=fn.closure)
         bindings = call_scope.bindings
         nargs = len(args)
@@ -1656,6 +2173,7 @@ class Interpreter:
                         self.scope = saved
                 else:
                     raw_arg = NULL
+                raw_arg = clone_if_struct(raw_arg)
                 if param.type_name is None or raw_arg.kind == param.type_name:
                     coerced = raw_arg
                 else:
@@ -1687,8 +2205,20 @@ class Interpreter:
                 bad = sorted(unknown_kw)[0]
                 raise OlitinError(f"unexpected keyword argument '{bad}' for '{fn.name}'", node.line, node.column, self.filename)
 
+        pushed_this = False
+        pushed_caller = False
         if instance is not None and owner_class is not None:
             self._this_stack.append((instance, owner_class))
+            pushed_this = True
+        if owner_class is not None:
+            self._caller_class_stack.append(owner_class)
+            pushed_caller = True
+
+        _, _, has_defer = _get_block_flags(fn, fn.body)
+        defer_list: list[tuple[list[Stmt], Scope]] | None = None
+        if has_defer:
+            defer_list = []
+            self._defer_stacks.append(defer_list)
 
         saved_scope = self.scope
         self.scope = call_scope
@@ -1701,36 +2231,44 @@ class Interpreter:
             except _SelfReturnSignal as sig:
                 ret_vals = sig.values if sig.has_value else []
         finally:
+            if defer_list is not None:
+                self._defer_stacks.pop()
+                if defer_list:
+                    self._flush_defers(defer_list)
             self.scope = saved_scope
-            if instance is not None and owner_class is not None:
+            if pushed_caller:
+                self._caller_class_stack.pop()
+            if pushed_this:
                 self._this_stack.pop()
 
         if fn.is_void:
             if ret_vals:
                 raise OlitinError(f"void function '{fn.name}' cannot return a value", node.line, node.column, self.filename)
-            return VOID
-
-        if not ret_vals:
+            result_val = VOID
+        elif not ret_vals:
             if fn.no_nullable:
                 raise OlitinError(f"function '{fn.name}' cannot return null, it is marked @NoNullable", node.line, node.column, self.filename)
-            return VOID
-
-        if len(ret_vals) == 1:
+            result_val = VOID
+        elif len(ret_vals) == 1:
             v = ret_vals[0]
             if fn.return_type is None and not fn.no_nullable:
-                return v
-            if not fn.no_nullable and v.kind == fn.return_type:
-                return v
-            return self._coerce_and_validate(fn.name, v, fn.return_type, fn.no_nullable, node.line, node.column)
-
-        if fn.return_type is not None or fn.no_nullable:
+                result_val = v
+            elif not fn.no_nullable and v.kind == fn.return_type:
+                result_val = v
+            else:
+                result_val = self._coerce_and_validate(fn.name, v, fn.return_type, fn.no_nullable, node.line, node.column)
+        elif fn.return_type is not None or fn.no_nullable:
             validated = [
                 self._coerce_and_validate(fn.name, v, fn.return_type, fn.no_nullable, node.line, node.column)
                 for v in ret_vals
             ]
-            return pack_multi(validated)
+            result_val = pack_multi(validated)
+        else:
+            result_val = pack_multi(ret_vals)
 
-        return pack_multi(ret_vals)
+        if cache_key is not None and fn.cache is not None:
+            fn.cache[cache_key] = clone_if_struct(result_val)
+        return result_val
 
     def call_value(
         self,
@@ -1755,8 +2293,15 @@ class Interpreter:
             bm: BoundMethod = callee.data
             return self._invoke_olitin_func(bm.func, args, kwargs or {}, node, instance=bm.instance, owner_class=bm.owner_class)
 
+        if kind == "static_method":
+            sm: StaticMethod = callee.data
+            return self._invoke_olitin_func(sm.func, args, kwargs or {}, node, instance=None, owner_class=sm.owner_class)
+
         if kind == "class":
             return self._instantiate_class(callee.data, args, kwargs, node)
+
+        if kind == "struct":
+            return self._instantiate_struct(callee.data, args, kwargs, node)
 
         if kind == "super":
             sr: SuperRef = callee.data
@@ -1822,6 +2367,14 @@ class Interpreter:
 
         if t is Binary:
             op = expr.op
+            if op == "??":
+                left = self._eval(expr.left)
+                if left.kind == "multi":
+                    left = first_value(left)
+                if left.kind not in ("null", "void"):
+                    return left
+                right = self._eval(expr.right)
+                return first_value(right) if right.kind == "multi" else right
             if op == "and":
                 left = self._eval(expr.left)
                 if left.kind == "multi":
@@ -1868,21 +2421,32 @@ class Interpreter:
         if t is CallExpr:
             if type(expr.callee) is MemberExpr and expr.callee.member in AUTO_PROPS and not expr.args and not expr.kwargs:
                 target = first_value(self._eval(expr.callee.target))
+                if expr.callee.optional and target.kind in ("null", "void"):
+                    return NULL
                 if target.kind not in ("scope", "super"):
                     if target.kind == "table":
                         existing = target.data.get(Value("string", expr.callee.member))
-                        if existing.kind in ("function", "method", "builtin"):
+                        if existing.kind in ("function", "method", "static_method", "builtin"):
                             return self.call_value(existing, [], expr)
                     if target.kind == "instance":
                         found = target.data.cls.lookup_method(expr.callee.member)
                         if found is not None:
                             fn, owner = found
+                            self.check_member_access(owner, fn.visibility, fn.is_protected, expr.callee.member, expr.callee)
+                            return self.call_value(Value("method", BoundMethod(target.data, fn, owner)), [], expr)
+                    if target.kind == "struct_instance":
+                        found = target.data.struct.lookup_method(expr.callee.member)
+                        if found is not None:
+                            fn, owner = found
+                            self.check_member_access(owner, fn.visibility, fn.is_protected, expr.callee.member, expr.callee)
                             return self.call_value(Value("method", BoundMethod(target.data, fn, owner)), [], expr)
                     return self.stdlib.eval_auto_prop(target, expr.callee.member, expr)
 
             callee = self._eval(expr.callee)
             if callee.kind == "multi":
                 callee = first_value(callee)
+            if expr.optional and callee.kind in ("null", "void"):
+                return NULL
             if callee.kind == "function" and not expr.kwargs:
                 n = len(expr.args)
                 if n == 0:
@@ -1907,6 +2471,8 @@ class Interpreter:
 
         if t is IndexExpr:
             target = first_value(self._eval(expr.target))
+            if expr.optional and target.kind in ("null", "void"):
+                return NULL
             index = first_value(self._eval(expr.index))
             if target.kind == "table":
                 return target.data.get(index)
@@ -1929,6 +2495,8 @@ class Interpreter:
                     return self._resolve_scope_member(self.scope, expr)
 
             target = first_value(self._eval(expr.target))
+            if expr.optional and target.kind in ("null", "void"):
+                return NULL
             if target.kind == "scope":
                 return self._resolve_scope_member(target.data, expr)
             if target.kind == "super":
@@ -1937,12 +2505,16 @@ class Interpreter:
                 if found is None:
                     raise OlitinError(f"parent class '{sr.parent_class.name}' has no method '{expr.member}'", expr.line, expr.column, self.filename)
                 fn, owner = found
+                self.check_member_access(owner, fn.visibility, fn.is_protected, expr.member, expr)
                 return Value("method", BoundMethod(sr.instance, fn, owner))
             return self.stdlib.resolve_member(target, expr.member, expr)
 
         if t is ThisExpr:
             if self._this_stack:
-                return Value("instance", self._this_stack[-1][0])
+                inst = self._this_stack[-1][0]
+                if isinstance(inst, OlitinStructInstance):
+                    return Value("struct_instance", inst)
+                return Value("instance", inst)
             return Value("scope", self.scope)
 
         if t is Template:
@@ -1983,8 +2555,8 @@ class Interpreter:
             if not self._this_stack:
                 raise OlitinError("'super' can only be used inside a class method", expr.line, expr.column, self.filename)
             inst, owner_cls = self._this_stack[-1]
-            if owner_cls.parent is None:
-                raise OlitinError(f"class '{owner_cls.name}' has no parent class", expr.line, expr.column, self.filename)
+            if not isinstance(owner_cls, OlitinClass) or owner_cls.parent is None:
+                raise OlitinError(f"'{owner_cls.name}' has no parent class", expr.line, expr.column, self.filename)
             return Value("super", SuperRef(inst, owner_cls.parent))
 
         if t is DelayExpr:
@@ -2033,7 +2605,7 @@ class Interpreter:
 
             hole_scope = Scope(parent=self.scope)
             try:
-                pending = self._run_block(stmts, hole_scope, catch_return=False)
+                pending = self._run_block(stmts, hole_scope, catch_return=False, enable_defer=True)
             except _SelfReturnSignal as sig:
                 if sig.has_value:
                     pieces.append(" ".join(self.stringify_value(v, expr) for v in sig.values if v.kind != "void"))
@@ -2140,6 +2712,8 @@ class Interpreter:
                 if values_equal(v, needle):
                     return True
             return False
+        if haystack.kind == "enum":
+            return needle.kind == "enum_member" and needle.data.enum is haystack.data
         if haystack.kind == "string":
             if needle.kind != "string":
                 raise OlitinError("'in' with a string requires a string on the left", node.line, node.column, self.filename)
@@ -2149,7 +2723,7 @@ class Interpreter:
                 return olitin_to_py(needle, self, node) in haystack.data.obj
             except TypeError as err:
                 raise OlitinError(f"'in' error on Python object: {err}", node.line, node.column, self.filename)
-        raise OlitinError(f"'in' expects a table or string on the right, got {phrase(haystack.kind)}", node.line, node.column, self.filename)
+        raise OlitinError(f"'in' expects a table, enum, or string on the right, got {phrase(haystack.kind)}", node.line, node.column, self.filename)
 
     def _compute_root(self, degree: Value, value: Value, node) -> Value:
         if degree.kind not in ("int", "float") or value.kind not in ("int", "float"):
@@ -2177,15 +2751,15 @@ class Interpreter:
                 val = self._eval(field[1])
                 if val.kind == "multi":
                     for sub_v in val.data.values:
-                        table.set(make_int(next_index), sub_v)
+                        table.set(make_int(next_index), clone_if_struct(sub_v))
                         next_index += 1
                 else:
-                    table.set(make_int(next_index), val)
+                    table.set(make_int(next_index), clone_if_struct(val))
                     next_index += 1
             elif field[0] == "name":
-                table.set(Value("string", field[1]), first_value(self._eval(field[2])))
+                table.set(Value("string", field[1]), clone_if_struct(first_value(self._eval(field[2]))))
             else:
-                table.set(first_value(self._eval(field[1])), first_value(self._eval(field[2])))
+                table.set(first_value(self._eval(field[1])), clone_if_struct(first_value(self._eval(field[2]))))
         return table
 
 
@@ -2204,9 +2778,10 @@ def execute(
     stdout=None,
     stdin=None,
     sleep_fn=None,
+    stderr=None,
 ) -> Interpreter:
     tokens = Lexer(source, filename).tokenize()
     program = Parser(tokens, filename).parse()
-    interpreter = Interpreter(filename, stdout=stdout, stdin=stdin, sleep_fn=sleep_fn)
+    interpreter = Interpreter(filename, stdout=stdout, stdin=stdin, sleep_fn=sleep_fn, stderr=stderr)
     interpreter.run(program)
     return interpreter

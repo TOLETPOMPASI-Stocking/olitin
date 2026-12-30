@@ -48,6 +48,9 @@ _KEYWORDS = {
     "extends": TokenKind.EXTENDS,
     "super": TokenKind.SUPER,
     "new": TokenKind.NEW,
+    "struct": TokenKind.STRUCT,
+    "enum": TokenKind.ENUM,
+    "defer": TokenKind.DEFER,
     "switch": TokenKind.SWITCH,
     "case": TokenKind.CASE,
     "default": TokenKind.DEFAULT,
@@ -224,9 +227,33 @@ class Lexer:
             if self._peek() == "=":
                 self._bump()
                 self.tokens.append(Token(TokenKind.EQEQ, "==", line, column))
+            elif self._peek() == ">":
+                self._bump()
+                self.tokens.append(Token(TokenKind.ARROW, "=>", line, column))
             else:
                 self.tokens.append(Token(TokenKind.EQUAL, "=", line, column))
             return
+
+        if ch == "?":
+            self._bump()
+            nxt = self._peek()
+            if nxt == "?":
+                self._bump()
+                if self._peek() == "=":
+                    self._bump()
+                    self.tokens.append(Token(TokenKind.QMARK_QMARK_EQUAL, "??=", line, column))
+                else:
+                    self.tokens.append(Token(TokenKind.QMARK_QMARK, "??", line, column))
+                return
+            if nxt == ".":
+                self._bump()
+                self.tokens.append(Token(TokenKind.QMARK_DOT, "?.", line, column))
+                return
+            if nxt == "[":
+                self._bump()
+                self.tokens.append(Token(TokenKind.QMARK_LBRACK, "?[", line, column))
+                return
+            raise OlitinError(f"unexpected character {ch!r}", line, column, self.filename)
 
         if ch in ("!", "~"):
             if self._peek(1) == "=":

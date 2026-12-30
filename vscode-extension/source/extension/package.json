@@ -1,8 +1,8 @@
 {
   "name": "olitin-language",
   "displayName": "Olitin Language Support",
-  "description": "Syntax highlighting (including short forms), customizable highlight colors, autocomplete, snippets, file icons, and Run/Stop buttons for Olitin (.oli, .olitin).",
-  "version": "0.5.2",
+  "description": "Syntax highlighting, @Deprecated strikethrough, customizable highlight colors, autocomplete, snippets, file icons, and Run/Stop buttons for Olitin (.oli, .olitin).",
+  "version": "0.5.3",
   "publisher": "olitin",
   "icon": "images/olitin_icon_128.png",
   "license": "MIT",

@@ -1,4 +1,4 @@
-"""Parse Olitin v0.4: classes, switch, pyimport, kwargs, delay expr, functions, loops, tags."""
+"""Parse Olitin v0.5.3: OOP tags, struct, enum, defer, arrow lambdas, null operators, classes, switch, pyimport."""
 
 from olitin.ast import (
     Assign,
@@ -9,8 +9,11 @@ from olitin.ast import (
     ContinueStmt,
     ConvertExpr,
     Declare,
+    DeferStmt,
     DelayExpr,
     DoStmt,
+    EnumDecl,
+    EnumMemberDecl,
     Expr,
     ExprStmt,
     ForInStmt,
@@ -31,6 +34,7 @@ from olitin.ast import (
     RootExpr,
     SelfReturnStmt,
     Stmt,
+    StructDecl,
     SuperExpr,
     SwitchCase,
     SwitchStmt,
@@ -65,6 +69,13 @@ _KNOWN_TAGS = {
     "NoAssignCancel",
     "NoPrintCancel",
     "NoSelfReturnEffect",
+    "Override",
+    "Final",
+    "Abstract",
+    "Static",
+    "Protected",
+    "Cache",
+    "Deprecated",
 }
 
 _ASSIGN_OPS = {
@@ -77,6 +88,7 @@ _ASSIGN_OPS = {
     TokenKind.PERCENT_EQUAL: "%=",
     TokenKind.STARSTAR_EQUAL: "**=",
     TokenKind.ROOT_EQUAL: "\\/=",
+    TokenKind.QMARK_QMARK_EQUAL: "??=",
 }
 
 _COMP_OPS = {
@@ -113,6 +125,11 @@ _SPELLING = {
     TokenKind.DOTDOT: "'..'",
     TokenKind.AT: "'@'",
     TokenKind.HASH: "'#'",
+    TokenKind.ARROW: "'=>'",
+    TokenKind.QMARK_QMARK: "'??'",
+    TokenKind.QMARK_QMARK_EQUAL: "'??='",
+    TokenKind.QMARK_DOT: "'?.'",
+    TokenKind.QMARK_LBRACK: "'?['",
     TokenKind.MINUS: "'-'",
     TokenKind.PLUS: "'+'",
     TokenKind.STAR: "'*'",
@@ -155,11 +172,29 @@ _SPELLING = {
     TokenKind.EXTENDS: "'extends'",
     TokenKind.SUPER: "'super'",
     TokenKind.NEW: "'new'",
+    TokenKind.STRUCT: "'struct'",
+    TokenKind.ENUM: "'enum'",
+    TokenKind.DEFER: "'defer'",
     TokenKind.SWITCH: "'switch'",
     TokenKind.CASE: "'case'",
     TokenKind.DEFAULT: "'default'",
     TokenKind.PYIMPORT: "'pyimport'",
     TokenKind.FROM: "'from'",
+}
+
+_MEMBER_NAME_KINDS = {
+    TokenKind.IDENT,
+    TokenKind.TYPE,
+    TokenKind.NEW,
+    TokenKind.DEFAULT,
+    TokenKind.FROM,
+    TokenKind.IN,
+    TokenKind.AS,
+    TokenKind.WITH,
+    TokenKind.END,
+    TokenKind.ENUM,
+    TokenKind.STRUCT,
+    TokenKind.DEFER,
 }
 
 
@@ -187,8 +222,9 @@ class Parser:
             self._skip_separators()
         return statements
 
-    def _parse_tags(self) -> list[str]:
+    def _parse_tags(self) -> tuple[list[str], dict[str, str]]:
         tags: list[str] = []
+        tag_args: dict[str, str] = {}
         while self._check(TokenKind.AT):
             at_tok = self._advance()
             name_tok = self._peek()
@@ -202,12 +238,21 @@ class Parser:
                     at_tok.column,
                     self.filename,
                 )
-            tags.append(name_tok.value)
+            tag_name = str(name_tok.value)
+            tags.append(tag_name)
+            # Optional string argument, e.g. @Deprecated("use newFn instead")
+            if self._check(TokenKind.LPAREN):
+                self._advance()
+                self._skip_newlines()
+                msg_tok = self._expect(TokenKind.STRING, "a string message inside tag parentheses")
+                self._skip_newlines()
+                self._expect(TokenKind.RPAREN, "')'")
+                tag_args[tag_name] = str(msg_tok.value)
             self._skip_separators()
-        return tags
+        return tags, tag_args
 
     def _statement(self) -> Stmt:
-        tags = self._parse_tags()
+        tags, tag_args = self._parse_tags()
         tok = self._peek()
 
         if tok.kind == TokenKind.IF:
@@ -222,6 +267,8 @@ class Parser:
             return self._for_stmt(tags)
         if tok.kind == TokenKind.DO:
             return self._do_stmt(tags)
+        if tok.kind == TokenKind.DEFER:
+            return self._defer_stmt(tags)
         if tok.kind == TokenKind.TRY:
             return self._try_stmt(tags)
         if tok.kind == TokenKind.THROW:
@@ -243,13 +290,19 @@ class Parser:
             return self._pyimport_stmt(tags)
 
         if self._starts_class_decl():
-            return self._class_decl(tags)
+            return self._class_decl(tags, tag_args)
+
+        if self._starts_struct_decl():
+            return self._struct_decl(tags, tag_args)
+
+        if self._starts_enum_decl():
+            return self._enum_decl(tags, tag_args)
 
         if self._starts_function_decl():
-            return self._func_decl(tags)
+            return self._func_decl(tags, tag_args)
 
         if self._starts_declaration():
-            return self._declare_stmt(tags)
+            return self._declare_stmt(tags, tag_args)
 
         expr = self._expression()
 
@@ -278,25 +331,32 @@ class Parser:
 
         return ExprStmt(expr.line, expr.column, expr, tags=tags)
 
-    def _starts_pyimport(self) -> bool:
+    def _starts_vis_then(self, target_kinds: set[TokenKind]) -> bool:
         tok = self._peek()
-        if tok.kind in (TokenKind.PYIMPORT, TokenKind.FROM):
+        if tok.kind in target_kinds:
             return True
         if tok.kind in (TokenKind.LOCAL, TokenKind.GLOBAL) or (
             tok.kind == TokenKind.IDENT and tok.value in _SHORT_VIS
         ):
-            return self._peek(1).kind in (TokenKind.PYIMPORT, TokenKind.FROM)
+            return self._peek(1).kind in target_kinds
         return False
+
+    def _consume_optional_vis(self) -> str:
+        tok = self._peek()
+        if tok.kind == TokenKind.LOCAL or (tok.kind == TokenKind.IDENT and tok.value == "l"):
+            self._advance()
+            return "local"
+        if tok.kind == TokenKind.GLOBAL or (tok.kind == TokenKind.IDENT and tok.value == "g"):
+            self._advance()
+            return "global"
+        return "global"
+
+    def _starts_pyimport(self) -> bool:
+        return self._starts_vis_then({TokenKind.PYIMPORT, TokenKind.FROM})
 
     def _pyimport_stmt(self, tags: list[str]) -> PyImportStmt:
         start = self._peek()
-        visibility = "global"
-        if start.kind == TokenKind.LOCAL or (start.kind == TokenKind.IDENT and start.value == "l"):
-            self._advance()
-            visibility = "local"
-        elif start.kind == TokenKind.GLOBAL or (start.kind == TokenKind.IDENT and start.value == "g"):
-            self._advance()
-            visibility = "global"
+        visibility = self._consume_optional_vis()
 
         if self._match(TokenKind.FROM):
             module = self._parse_dotted_module_name()
@@ -333,48 +393,43 @@ class Parser:
         raise self._error(f"expected {label}", tok)
 
     def _starts_class_decl(self) -> bool:
-        tok = self._peek()
-        if tok.kind == TokenKind.CLASS:
-            return True
-        if tok.kind in (TokenKind.LOCAL, TokenKind.GLOBAL) or (
-            tok.kind == TokenKind.IDENT and tok.value in _SHORT_VIS
-        ):
-            return self._peek(1).kind == TokenKind.CLASS
-        return False
+        return self._starts_vis_then({TokenKind.CLASS})
 
-    def _class_decl(self, tags: list[str]) -> ClassDecl:
+    def _starts_struct_decl(self) -> bool:
+        return self._starts_vis_then({TokenKind.STRUCT})
+
+    def _starts_enum_decl(self) -> bool:
+        return self._starts_vis_then({TokenKind.ENUM})
+
+    def _parse_type_members(self, kind_label: str) -> tuple[list[Declare], list[FuncDecl]]:
+        fields: list[Declare] = []
+        methods: list[FuncDecl] = []
+        self._skip_separators()
+        while not self._check_any({TokenKind.END, TokenKind.EOF}):
+            member_tags, member_tag_args = self._parse_tags()
+            if self._starts_function_decl():
+                methods.append(self._func_decl(member_tags, member_tag_args))
+            elif self._starts_declaration():
+                fields.append(self._declare_stmt(member_tags, member_tag_args))
+            else:
+                raise self._error(f"expected a field or method inside {kind_label}", self._peek())
+            if self._check_any({TokenKind.END, TokenKind.EOF}):
+                break
+            if not self._at_separator():
+                raise self._error(f"expected a new line or ';' after {kind_label} member", self._peek())
+            self._skip_separators()
+        return fields, methods
+
+    def _class_decl(self, tags: list[str], tag_args: dict[str, str]) -> ClassDecl:
         start = self._peek()
-        visibility = "global"
-        if start.kind == TokenKind.LOCAL or (start.kind == TokenKind.IDENT and start.value == "l"):
-            self._advance()
-            visibility = "local"
-        elif start.kind == TokenKind.GLOBAL or (start.kind == TokenKind.IDENT and start.value == "g"):
-            self._advance()
-            visibility = "global"
-
+        visibility = self._consume_optional_vis()
         self._expect(TokenKind.CLASS, "'class'")
         name_tok = self._expect(TokenKind.IDENT, "a class name")
         parent_name = None
         if self._match(TokenKind.EXTENDS):
             parent_name = self._expect(TokenKind.IDENT, "a parent class name").value
 
-        fields: list[Declare] = []
-        methods: list[FuncDecl] = []
-        self._skip_separators()
-        while not self._check_any({TokenKind.END, TokenKind.EOF}):
-            member_tags = self._parse_tags()
-            if self._starts_function_decl():
-                methods.append(self._func_decl(member_tags))
-            elif self._starts_declaration():
-                fields.append(self._declare_stmt(member_tags))
-            else:
-                raise self._error("expected a field or method inside class", self._peek())
-            if self._check_any({TokenKind.END, TokenKind.EOF}):
-                break
-            if not self._at_separator():
-                raise self._error("expected a new line or ';' after class member", self._peek())
-            self._skip_separators()
-
+        fields, methods = self._parse_type_members("class")
         self._expect(TokenKind.END, "'end'")
         return ClassDecl(
             start.line,
@@ -385,7 +440,76 @@ class Parser:
             fields,
             methods,
             tags=tags,
+            tag_args=tag_args,
         )
+
+    def _struct_decl(self, tags: list[str], tag_args: dict[str, str]) -> StructDecl:
+        start = self._peek()
+        visibility = self._consume_optional_vis()
+        self._expect(TokenKind.STRUCT, "'struct'")
+        name_tok = self._expect(TokenKind.IDENT, "a struct name")
+        fields, methods = self._parse_type_members("struct")
+        self._expect(TokenKind.END, "'end'")
+        return StructDecl(
+            start.line,
+            start.column,
+            name_tok.value,
+            visibility,
+            fields,
+            methods,
+            tags=tags,
+            tag_args=tag_args,
+        )
+
+    def _enum_decl(self, tags: list[str], tag_args: dict[str, str]) -> EnumDecl:
+        start = self._peek()
+        visibility = self._consume_optional_vis()
+        self._expect(TokenKind.ENUM, "'enum'")
+        name_tok = self._expect(TokenKind.IDENT, "an enum name")
+
+        brace_mode = self._match(TokenKind.LBRACE)
+        close_kind = TokenKind.RBRACE if brace_mode else TokenKind.END
+        members: list[EnumMemberDecl] = []
+
+        self._skip_separators()
+        while not self._check_any({close_kind, TokenKind.EOF}):
+            m_tok = self._expect(TokenKind.IDENT, "an enum member name")
+            val_expr = None
+            if self._match(TokenKind.EQUAL):
+                val_expr = self._expression()
+            members.append(EnumMemberDecl(m_tok.line, m_tok.column, m_tok.value, val_expr))
+            if self._match(TokenKind.COMMA):
+                self._skip_separators()
+                continue
+            if self._at_separator():
+                self._skip_separators()
+                continue
+            if self._check(close_kind):
+                break
+            raise self._error(
+                f"expected ',', new line, or {'}' if brace_mode else 'end'} in enum",
+                self._peek(),
+            )
+
+        self._expect(close_kind, "'}'" if brace_mode else "'end'")
+        return EnumDecl(
+            start.line,
+            start.column,
+            name_tok.value,
+            visibility,
+            members,
+            tags=tags,
+            tag_args=tag_args,
+        )
+
+    def _defer_stmt(self, tags: list[str]) -> DeferStmt:
+        tok = self._expect(TokenKind.DEFER, "'defer'")
+        if self._match(TokenKind.DO):
+            body = self._parse_statements({TokenKind.END, TokenKind.EOF})
+            self._expect(TokenKind.END, "'end'")
+            return DeferStmt(tok.line, tok.column, body, tags=tags)
+        expr = self._expression()
+        return DeferStmt(tok.line, tok.column, [ExprStmt(expr.line, expr.column, expr)], tags=tags)
 
     def _starts_function_decl(self) -> bool:
         offset = 0
@@ -420,7 +544,7 @@ class Parser:
 
         if tok.kind == TokenKind.TYPE:
             nxt = self._peek(1)
-            if nxt.kind in (TokenKind.DOT, TokenKind.LBRACK, TokenKind.LPAREN, TokenKind.EQUAL):
+            if nxt.kind in (TokenKind.DOT, TokenKind.QMARK_DOT, TokenKind.LBRACK, TokenKind.QMARK_LBRACK, TokenKind.LPAREN, TokenKind.EQUAL):
                 return False
             return nxt.kind in (TokenKind.VARIABLE, TokenKind.IDENT)
 
@@ -449,7 +573,7 @@ class Parser:
 
         return False
 
-    def _declare_stmt(self, tags: list[str]) -> Declare:
+    def _declare_stmt(self, tags: list[str], tag_args: dict[str, str]) -> Declare:
         visibility = "global"
         has_vis = False
         const = False
@@ -491,7 +615,7 @@ class Parser:
             if const:
                 raise self._error("expected a type or 'variable' after const", tok)
             if has_vis:
-                raise self._error("expected 'const', a type, 'variable', 'function', or 'class' after visibility", tok)
+                raise self._error("expected 'const', a type, 'variable', 'function', 'class', 'struct', or 'enum' after visibility", tok)
             raise self._error("expected 'variable'", tok)
 
         if not self._check(TokenKind.IDENT):
@@ -516,9 +640,10 @@ class Parser:
             type_name,
             values,
             tags=tags,
+            tag_args=tag_args,
         )
 
-    def _func_decl(self, tags: list[str]) -> FuncDecl:
+    def _func_decl(self, tags: list[str], tag_args: dict[str, str]) -> FuncDecl:
         start_tok = self._peek()
         visibility = "global"
         return_type: str | None = None
@@ -569,6 +694,7 @@ class Parser:
             params,
             body,
             tags=tags,
+            tag_args=tag_args,
         )
 
     def _parse_params(self) -> list[Param]:
@@ -667,7 +793,7 @@ class Parser:
     def _switch_stmt(self, tags: list[str]) -> SwitchStmt:
         tok = self._expect(TokenKind.SWITCH, "'switch'")
         expr = self._expression()
-        self._match(TokenKind.DO)  # Optional `do` after switch expr
+        self._match(TokenKind.DO)
         self._skip_separators()
 
         cases: list[SwitchCase] = []
@@ -677,7 +803,6 @@ class Parser:
             if self._match(TokenKind.CASE):
                 values = self._expr_list()
                 if not (self._match(TokenKind.COLON) or self._match(TokenKind.THEN)):
-                    # Allow newline right after case values too
                     if not self._at_separator():
                         raise self._error("expected ':' or 'then' after case value", self._peek())
                 body = self._parse_statements({TokenKind.CASE, TokenKind.DEFAULT, TokenKind.END, TokenKind.EOF})
@@ -845,7 +970,15 @@ class Parser:
     # --- Expressions ---
 
     def _expression(self):
-        return self._or()
+        return self._coalesce()
+
+    def _coalesce(self):
+        left = self._or()
+        while self._check(TokenKind.QMARK_QMARK):
+            op = self._advance()
+            right = self._or()
+            left = Binary(op.line, op.column, "??", left, right)
+        return left
 
     def _or(self):
         left = self._and()
@@ -938,68 +1071,69 @@ class Parser:
             return Binary(op.line, op.column, "**", left, right)
         return left
 
+    def _parse_call_args(self) -> tuple[list[Expr], list[tuple[str, Expr]]]:
+        args: list[Expr] = []
+        kwargs: list[tuple[str, Expr]] = []
+        self._skip_newlines()
+        if not self._check(TokenKind.RPAREN):
+            while True:
+                self._skip_newlines()
+                if (
+                    self._peek().kind in (TokenKind.IDENT, TokenKind.TYPE)
+                    and self._check_at(1, TokenKind.EQUAL)
+                ):
+                    kw_name = str(self._advance().value)
+                    self._advance()
+                    kw_val = self._expression()
+                    kwargs.append((kw_name, kw_val))
+                else:
+                    if kwargs:
+                        raise self._error(
+                            "positional argument cannot follow keyword argument",
+                            self._peek(),
+                        )
+                    args.append(self._expression())
+                self._skip_newlines()
+                if self._match(TokenKind.COMMA):
+                    self._skip_newlines()
+                    if self._check(TokenKind.RPAREN):
+                        break
+                    continue
+                break
+        self._expect(TokenKind.RPAREN, "')'")
+        return args, kwargs
+
     def _postfix(self):
         expr = self._primary()
         while True:
             tok = self._peek()
             if tok.kind == TokenKind.LPAREN:
                 self._advance()
-                args: list[Expr] = []
-                kwargs: list[tuple[str, Expr]] = []
-                self._skip_newlines()
-                if not self._check(TokenKind.RPAREN):
-                    while True:
-                        self._skip_newlines()
-                        # Keyword argument: `name = expr`
-                        if (
-                            self._peek().kind in (TokenKind.IDENT, TokenKind.TYPE)
-                            and self._check_at(1, TokenKind.EQUAL)
-                        ):
-                            kw_name = str(self._advance().value)
-                            self._advance()  # '='
-                            kw_val = self._expression()
-                            kwargs.append((kw_name, kw_val))
-                        else:
-                            if kwargs:
-                                raise self._error(
-                                    "positional argument cannot follow keyword argument",
-                                    self._peek(),
-                                )
-                            args.append(self._expression())
-                        self._skip_newlines()
-                        if self._match(TokenKind.COMMA):
-                            self._skip_newlines()
-                            if self._check(TokenKind.RPAREN):
-                                break
-                            continue
-                        break
-                self._expect(TokenKind.RPAREN, "')'")
-                expr = CallExpr(tok.line, tok.column, expr, args, kwargs)
+                args, kwargs = self._parse_call_args()
+                expr = CallExpr(tok.line, tok.column, expr, args, kwargs, optional=False)
                 continue
 
-            if tok.kind == TokenKind.LBRACK:
+            if tok.kind in (TokenKind.LBRACK, TokenKind.QMARK_LBRACK):
+                optional = tok.kind == TokenKind.QMARK_LBRACK
                 self._advance()
                 self._skip_newlines()
                 index = self._expression()
                 self._skip_newlines()
                 self._expect(TokenKind.RBRACK, "']'")
-                expr = IndexExpr(tok.line, tok.column, expr, index)
+                expr = IndexExpr(tok.line, tok.column, expr, index, optional=optional)
                 continue
 
-            if tok.kind == TokenKind.DOT:
+            if tok.kind in (TokenKind.DOT, TokenKind.QMARK_DOT):
+                optional = tok.kind == TokenKind.QMARK_DOT
                 self._advance()
+                # Optional call syntax: `fn?.(args)`
+                if optional and self._check(TokenKind.LPAREN):
+                    self._advance()
+                    args, kwargs = self._parse_call_args()
+                    expr = CallExpr(tok.line, tok.column, expr, args, kwargs, optional=True)
+                    continue
                 member_tok = self._peek()
-                if member_tok.kind in (
-                    TokenKind.IDENT,
-                    TokenKind.TYPE,
-                    TokenKind.NEW,
-                    TokenKind.DEFAULT,
-                    TokenKind.FROM,
-                    TokenKind.IN,
-                    TokenKind.AS,
-                    TokenKind.WITH,
-                    TokenKind.END,
-                ):
+                if member_tok.kind in _MEMBER_NAME_KINDS:
                     self._advance()
                     member_name = str(member_tok.value) if member_tok.value is not None else member_tok.kind.name.lower()
                 else:
@@ -1008,7 +1142,7 @@ class Parser:
                 if member_name == "Parent" and self._check(TokenKind.STAR):
                     self._advance()
                     all_parents = True
-                expr = MemberExpr(member_tok.line, member_tok.column, expr, member_name, all_parents)
+                expr = MemberExpr(member_tok.line, member_tok.column, expr, member_name, all_parents, optional=optional)
                 continue
 
             if tok.kind == TokenKind.HASH:
@@ -1035,6 +1169,32 @@ class Parser:
 
             break
         return expr
+
+    def _is_arrow_params(self) -> bool:
+        """Check whether the `(` at current index is followed by matching `)` and `=>`."""
+        if self._peek().kind != TokenKind.LPAREN:
+            return False
+        depth = 0
+        offset = 0
+        while True:
+            t = self._peek(offset)
+            if t.kind == TokenKind.EOF:
+                return False
+            if t.kind == TokenKind.LPAREN:
+                depth += 1
+            elif t.kind == TokenKind.RPAREN:
+                depth -= 1
+                if depth == 0:
+                    return self._peek(offset + 1).kind == TokenKind.ARROW
+            offset += 1
+
+    def _parse_arrow_body(self) -> list[Stmt]:
+        if self._match(TokenKind.DO):
+            body = self._parse_statements({TokenKind.END, TokenKind.EOF})
+            self._expect(TokenKind.END, "'end'")
+            return body
+        body_expr = self._expression()
+        return [ReturnStmt(body_expr.line, body_expr.column, [body_expr])]
 
     def _primary(self):
         tok = self._peek()
@@ -1066,7 +1226,6 @@ class Parser:
             self._advance()
             return SuperExpr(tok.line, tok.column)
         if tok.kind == TokenKind.NEW:
-            # Optional `new ClassName(...)` syntax
             self._advance()
             return self._primary()
         if tok.kind == TokenKind.DELAY:
@@ -1104,6 +1263,13 @@ class Parser:
             self._expect(TokenKind.END, "'end'")
             return FuncExpr(tok.line, tok.column, params, body, return_type=ret_type)
 
+        # Single-parameter arrow lambda: `x => x * 2` or `x => do ... end`
+        if tok.kind == TokenKind.IDENT and self._check_at(1, TokenKind.ARROW):
+            self._advance()
+            self._advance()  # '=>'
+            param = Param(tok.line, tok.column, tok.value)
+            return FuncExpr(tok.line, tok.column, [param], self._parse_arrow_body())
+
         if tok.kind == TokenKind.TYPE:
             self._advance()
             return Name(tok.line, tok.column, str(tok.value))
@@ -1123,6 +1289,12 @@ class Parser:
             return RootExpr(tok.line, tok.column, None, inner)
 
         if tok.kind == TokenKind.LPAREN:
+            # Arrow lambda with parens: `() => ...`, `(a, b) => ...`, `(int a, int b = 1) => ...`
+            if self._is_arrow_params():
+                params = self._parse_params()
+                self._expect(TokenKind.ARROW, "'=>'")
+                return FuncExpr(tok.line, tok.column, params, self._parse_arrow_body())
+
             self._advance()
             saved_depth = self._root_depth
             self._root_depth = 0

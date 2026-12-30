@@ -1,6 +1,6 @@
 """Olitin language tools."""
 
-__version__ = "0.5.2"
+__version__ = "0.5.3"
 
 from olitin.interpreter import execute
 

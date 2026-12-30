@@ -30,6 +30,11 @@ class TokenKind(Enum):
     DOTDOT = auto()
     AT = auto()
     HASH = auto()
+    ARROW = auto()             # =>
+    QMARK_QMARK = auto()       # ??
+    QMARK_QMARK_EQUAL = auto() # ??=
+    QMARK_DOT = auto()         # ?.
+    QMARK_LBRACK = auto()      # ?[
 
     # Arithmetic & root operators
     PLUS = auto()
@@ -98,6 +103,9 @@ class TokenKind(Enum):
     EXTENDS = auto()
     SUPER = auto()
     NEW = auto()
+    STRUCT = auto()
+    ENUM = auto()
+    DEFER = auto()
     SWITCH = auto()
     CASE = auto()
     DEFAULT = auto()

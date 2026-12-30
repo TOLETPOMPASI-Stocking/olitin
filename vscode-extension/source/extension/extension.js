@@ -5,7 +5,7 @@ const fs = require("fs");
 const KEYWORDS = [
   "variable", "const", "local", "global", "void",
   "int", "integer", "float", "string", "str", "bool", "boolean", "table", "color",
-  "function", "fn", "class", "extends", "super", "this", "new",
+  "function", "fn", "class", "extends", "super", "this", "new", "struct", "enum", "defer",
   "if", "then", "else", "elseif", "switch", "case", "default", "end",
   "while", "do", "for", "in", "repeat", "until", "break", "continue",
   "try", "catch", "finally", "throw", "with", "as",
@@ -35,7 +35,14 @@ const TAGS = [
   ["NoNullable", "Forbid null values on this variable or function return"],
   ["NoAssignCancel", "Keep variable creation/assignment even when inner print runs"],
   ["NoPrintCancel", "Prevent inner return from cancelling print()"],
-  ["NoSelfReturnEffect", "Ignore incoming selfReturn value from the block above"]
+  ["NoSelfReturnEffect", "Ignore incoming selfReturn value from the block above"],
+  ["Override", "Verify this method overrides a method from a parent class"],
+  ["Final", "Prevent a class from being extended or a method from being overridden"],
+  ["Abstract", "Mark a class or method as abstract (subclasses must implement it)"],
+  ["Static", "Belongs to the class/struct itself rather than instances"],
+  ["Protected", "Accessible only inside the declaring class and its subclasses"],
+  ["Cache", "Memoize function/method return values by arguments"],
+  ["Deprecated", "Mark a function, method, class, struct, or enum as deprecated (shows strikethrough)"]
 ];
 
 const MEMBER_MAP = {
@@ -213,9 +220,117 @@ async function applyCustomHighlightColors() {
   );
 }
 
+
+// --- Live @Deprecated strikethrough diagnostics (Roblox Studio / Luau style) ---
+function scanDeprecatedSymbols(document, collection) {
+  if (!document || document.languageId !== "olitin") {
+    return;
+  }
+  const text = document.getText();
+  const lines = text.split(/\r?\n/);
+  const deprecatedMap = new Map(); // name -> { reason, declLine, declStart, declEnd }
+  const diagnostics = [];
+
+  const tagLineRe = /^\s*@[A-Za-z_][A-Za-z0-9_]*(?:\s*\(\s*(?:"[^"]*"|'[^']*')\s*\))?\s*$/;
+  const depTagRe = /@Deprecated(?:\s*\(\s*(?:"([^"]*)"|'([^']*)')\s*\))?/;
+  const declRe = /^(?:\s*(?:local|global|l|g)\s+)?(?:(?:int|integer|float|string|str|bool|boolean|table|color|void|i|f|s|b|t)\s+)?(?:function|fn|class|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)/;
+
+  let pendingDeprecated = null; // null or string reason
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (trimmed === "" || trimmed.startsWith("|")) {
+      continue;
+    }
+
+    const depMatch = line.match(depTagRe);
+    if (depMatch) {
+      pendingDeprecated = depMatch[1] || depMatch[2] || "";
+      // Check if declaration is on the SAME line right after @Deprecated
+      const afterTag = line.slice(depMatch.index + depMatch[0].length);
+      const sameDecl = afterTag.match(declRe);
+      if (sameDecl) {
+        const name = sameDecl[1];
+        const col = line.indexOf(name, depMatch.index + depMatch[0].length);
+        deprecatedMap.set(name, { reason: pendingDeprecated, declLine: i });
+        const diag = new vscode.Diagnostic(
+          new vscode.Range(i, col, i, col + name.length),
+          pendingDeprecated ? `'${name}' is deprecated: ${pendingDeprecated}` : `'${name}' is deprecated.`,
+          vscode.DiagnosticSeverity.Hint
+        );
+        diag.tags = [vscode.DiagnosticTag.Deprecated];
+        diagnostics.push(diag);
+        pendingDeprecated = null;
+      }
+      continue;
+    }
+
+    if (pendingDeprecated !== null) {
+      if (tagLineRe.test(line)) {
+        continue; // Another @Tag stacked between @Deprecated and declaration
+      }
+      const dm = line.match(declRe);
+      if (dm) {
+        const name = dm[1];
+        const col = line.indexOf(name, Math.max(0, dm.index));
+        deprecatedMap.set(name, { reason: pendingDeprecated, declLine: i });
+        const diag = new vscode.Diagnostic(
+          new vscode.Range(i, col, i, col + name.length),
+          pendingDeprecated ? `'${name}' is deprecated: ${pendingDeprecated}` : `'${name}' is deprecated.`,
+          vscode.DiagnosticSeverity.Hint
+        );
+        diag.tags = [vscode.DiagnosticTag.Deprecated];
+        diagnostics.push(diag);
+      }
+      pendingDeprecated = null;
+    }
+  }
+
+  if (deprecatedMap.size > 0) {
+    const names = Array.from(deprecatedMap.keys()).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const usageRe = new RegExp(`\\b(${names.join("|")})\\b`, "g");
+    for (let i = 0; i < lines.length; i++) {
+      // Strip line comments for clean usage matching
+      const rawLine = lines[i];
+      const commentIdx = rawLine.indexOf("|");
+      const codePart = commentIdx >= 0 ? rawLine.slice(0, commentIdx) : rawLine;
+      let m;
+      usageRe.lastIndex = 0;
+      while ((m = usageRe.exec(codePart)) !== null) {
+        const name = m[1];
+        const info = deprecatedMap.get(name);
+        if (info.declLine === i) continue; // Already added at declaration
+        // Skip inside quotes roughly
+        const before = codePart.slice(0, m.index);
+        const dq = (before.match(/"/g) || []).length;
+        const sq = (before.match(/'/g) || []).length;
+        if (dq % 2 === 1 || sq % 2 === 1) continue;
+        const diag = new vscode.Diagnostic(
+          new vscode.Range(i, m.index, i, m.index + name.length),
+          info.reason ? `'${name}' is deprecated: ${info.reason}` : `'${name}' is deprecated.`,
+          vscode.DiagnosticSeverity.Hint
+        );
+        diag.tags = [vscode.DiagnosticTag.Deprecated];
+        diagnostics.push(diag);
+      }
+    }
+  }
+
+  collection.set(document.uri, diagnostics);
+}
+
 function activate(context) {
   setRunningState(false);
   applyCustomHighlightColors().catch(() => {});
+
+  const depDiagnostics = vscode.languages.createDiagnosticCollection("olitin-deprecated");
+  for (const doc of vscode.workspace.textDocuments) {
+    scanDeprecatedSymbols(doc, depDiagnostics);
+  }
+  const docOpenListener = vscode.workspace.onDidOpenTextDocument((doc) => scanDeprecatedSymbols(doc, depDiagnostics));
+  const docChangeListener = vscode.workspace.onDidChangeTextDocument((e) => scanDeprecatedSymbols(e.document, depDiagnostics));
+  const docCloseListener = vscode.workspace.onDidCloseTextDocument((doc) => depDiagnostics.delete(doc.uri));
 
   const cfgListener = vscode.workspace.onDidChangeConfiguration((e) => {
     if (e.affectsConfiguration("olitin.colors")) {
@@ -365,6 +480,10 @@ function activate(context) {
     replCmd,
     customizeColorsCmd,
     resetColorsCmd,
+    depDiagnostics,
+    docOpenListener,
+    docChangeListener,
+    docCloseListener,
     completionProvider
   );
 }

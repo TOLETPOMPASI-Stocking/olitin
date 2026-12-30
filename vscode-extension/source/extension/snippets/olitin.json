@@ -168,5 +168,44 @@
       "pyimport ${1:module} as ${2:alias}"
     ],
     "description": "Import a Python library into Olitin"
+  },
+  "Struct Declaration": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Vec2}",
+      "\t${2:float} variable ${3:x} = ${4:0.0}",
+      "\t${2:float} variable ${5:y} = ${6:0.0}",
+      "\t$0",
+      "end"
+    ],
+    "description": "Declare a value-type Olitin struct (copied on assign)"
+  },
+  "Enum Declaration": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Direction} {",
+      "\t${2:North},",
+      "\t${3:South},",
+      "\t${4:East},",
+      "\t${5:West}",
+      "}"
+    ],
+    "description": "Declare an Olitin enum"
+  },
+  "Defer Block": {
+    "prefix": "defer",
+    "body": [
+      "defer do",
+      "\t$0",
+      "end"
+    ],
+    "description": "Run cleanup statements when leaving the current block/function"
+  },
+  "Arrow Lambda": {
+    "prefix": "lam",
+    "body": [
+      "(${1:x}) => ${2:x * 2}"
+    ],
+    "description": "Arrow lambda expression"
   }
 }

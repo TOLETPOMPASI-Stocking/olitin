@@ -148,6 +148,36 @@
           }
         },
         {
+          "comment": "Struct declaration with optional local/global/l/g",
+          "match": "(?:^|(?<=;))\\s*(?:\\b(local|global|l|g)\\s+)?\\b(struct)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.visibility.olitin"
+            },
+            "2": {
+              "name": "storage.type.class.olitin"
+            },
+            "3": {
+              "name": "entity.name.type.class.olitin"
+            }
+          }
+        },
+        {
+          "comment": "Enum declaration with optional local/global/l/g",
+          "match": "(?:^|(?<=;))\\s*(?:\\b(local|global|l|g)\\s+)?\\b(enum)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.visibility.olitin"
+            },
+            "2": {
+              "name": "storage.type.class.olitin"
+            },
+            "3": {
+              "name": "entity.name.type.class.olitin"
+            }
+          }
+        },
+        {
           "comment": "PyImport with optional local/global/l/g",
           "match": "(?:^|(?<=;))\\s*\\b(local|global|l|g)\\s+(?=pyimport\\b|from\\b)",
           "captures": {
@@ -283,7 +313,7 @@
         },
         {
           "name": "keyword.control.olitin",
-          "match": "\\b(if|then|else|elseif|switch|case|default|end|while|do|for|in|repeat|until|break|continue|try|catch|finally|throw|with|as|delay|pyimport|from)\\b"
+          "match": "\\b(if|then|else|elseif|switch|case|default|end|while|do|for|in|repeat|until|break|continue|try|catch|finally|throw|with|as|delay|defer|pyimport|from)\\b"
         },
         {
           "name": "storage.modifier.visibility.olitin",
@@ -359,7 +389,7 @@
         },
         {
           "name": "keyword.operator.olitin",
-          "match": "\\\\/=|\\\\/|==|!=|~=|<=|>=|\\*\\*=|//=|\\+=|-=|\\*=|/=|%=|\\*\\*|//|\\.\\.|[=+\\-*/%<>]"
+          "match": "\\\\/=|\\\\/|=>|\\?\\?=|\\?\\?|\\?\\.|\\?\\[|==|!=|~=|<=|>=|\\*\\*=|//=|\\+=|-=|\\*=|/=|%=|\\*\\*|//|\\.\\.|[=+\\-*/%<>]"
         }
       ]
     }

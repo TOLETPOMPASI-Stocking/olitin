@@ -76,13 +76,13 @@ _LANG_ALIASES = {
 
 _REPL_COMPLETIONS = [
     "variable", "const", "local", "global", "int", "float", "string", "bool", "table", "color", "void",
-    "function", "fn", "class", "extends", "super", "this", "new",
+    "function", "fn", "class", "extends", "super", "this", "new", "struct", "enum", "defer",
     "if", "then", "else", "elseif", "switch", "case", "default", "end",
     "while", "for", "in", "do", "repeat", "until", "break", "continue",
     "try", "catch", "finally", "throw", "with", "as",
     "return", "selfReturn", "delay", "pyimport", "from", "require",
     "true", "false", "null", "and", "or", "not",
-    "@NoNullable", "@NoAssignCancel", "@NoPrintCancel", "@NoSelfReturnEffect",
+    "@NoNullable", "@NoAssignCancel", "@NoPrintCancel", "@NoSelfReturnEffect", "@Override", "@Final", "@Abstract", "@Static", "@Protected", "@Cache", "@Deprecated",
     "print", "input", "wait", "type", "isinstance", "tostring", "toint", "tofloat", "tobool", "len",
     "pairs", "ipairs", "range", "error",
     "math.", "table.", "string.", "color.", "Color3.", "io.", "task.",
@@ -163,7 +163,7 @@ def needs_more_input(buffer: str) -> bool:
             if not (i > 0 and tokens[i - 1].kind == TokenKind.ELSE):
                 depth += 1
             stmt_start = False
-        elif k in (TokenKind.WHILE, TokenKind.FOR, TokenKind.CLASS, TokenKind.SWITCH, TokenKind.TRY, TokenKind.WITH, TokenKind.REPEAT):
+        elif k in (TokenKind.WHILE, TokenKind.FOR, TokenKind.CLASS, TokenKind.STRUCT, TokenKind.SWITCH, TokenKind.TRY, TokenKind.WITH, TokenKind.REPEAT):
             depth += 1
             stmt_start = False
         elif k == TokenKind.FUNCTION or (
@@ -171,8 +171,13 @@ def needs_more_input(buffer: str) -> bool:
         ):
             depth += 1
             stmt_start = False
+        elif k == TokenKind.ENUM:
+            # Only open block depth for `enum Name ... end` (brace style handled by paren_depth)
+            if i + 2 < n and tokens[i + 2].kind != TokenKind.LBRACE:
+                depth += 1
+            stmt_start = False
         elif k == TokenKind.DO:
-            if stmt_start or (i > 0 and tokens[i - 1].kind == TokenKind.RPAREN):
+            if stmt_start or (i > 0 and tokens[i - 1].kind in (TokenKind.RPAREN, TokenKind.DEFER, TokenKind.ARROW)):
                 depth += 1
             stmt_start = False
         elif k in (TokenKind.END, TokenKind.UNTIL):
@@ -191,11 +196,11 @@ _HIGHLIGHT_SPEC = re.compile(
     r"|(?P<tag>@[A-Za-z_][A-Za-z0-9_]*)"
     r"|(?P<string>\"(?:\\.|[^\"\\])*\"?|'(?:\\.|[^'\\])*'?|`(?:\\.|[^`\\])*`?)"
     r"|(?P<number>\b\d+(?:\.\d+)?(?:ir\d+|fri|ir|fr|i|f)?\b)"
-    r"|(?P<keyword>\b(?:variable|const|local|global|void|if|then|else|elseif|switch|case|default|end|while|do|for|in|repeat|until|function|fn|class|extends|super|this|new|return|selfReturn|break|continue|try|catch|finally|throw|with|as|delay|pyimport|from|and|or|not)\b)"
+    r"|(?P<keyword>\b(?:variable|const|local|global|void|if|then|else|elseif|switch|case|default|end|while|do|for|in|repeat|until|function|fn|class|extends|super|this|new|struct|enum|defer|return|selfReturn|break|continue|try|catch|finally|throw|with|as|delay|pyimport|from|and|or|not)\b)"
     r"|(?P<type>\b(?:int|integer|float|string|str|bool|boolean|table|color)\b)"
     r"|(?P<literal>\b(?:true|false|null)\b)"
     r"|(?P<builtin>\b(?:print|input|wait|type|isinstance|tostring|toint|tofloat|tobool|len|pairs|ipairs|range|error|require|math|table|string|color|Color3|io|task)\b)"
-    r"|(?P<op>\\/=|\\/|==|!=|~=|<=|>=|\*\*=|//=|\+=|-=|\*=|/=|%=|\*\*|//|\.\.|[=+\-*/%<>#])"
+    r"|(?P<op>\\/=|\\/|=>|\?\?=|\?\?|\?\.|\?\[|==|!=|~=|<=|>=|\*\*=|//=|\+=|-=|\*=|/=|%=|\*\*|//|\.\.|[=+\-*/%<>#])"
 )
 
 _TOKEN_STYLE_MAP = {

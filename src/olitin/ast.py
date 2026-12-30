@@ -1,4 +1,4 @@
-"""Syntax tree for Olitin v0.4."""
+"""Syntax tree for Olitin v0.5.3."""
 
 from dataclasses import dataclass, field
 
@@ -63,12 +63,14 @@ class CallExpr(Node):
     callee: "Expr"
     args: list["Expr"]
     kwargs: list[tuple[str, "Expr"]] = field(default_factory=list)
+    optional: bool = False  # True for fn?.(args)
 
 
 @dataclass
 class IndexExpr(Node):
     target: "Expr"
     index: "Expr"
+    optional: bool = False  # True for a?[i]
 
 
 @dataclass
@@ -76,6 +78,7 @@ class MemberExpr(Node):
     target: "Expr"
     member: str
     all_parents: bool = False  # True for .Parent*
+    optional: bool = False     # True for a?.b
 
 
 @dataclass
@@ -142,6 +145,7 @@ class Declare(Node):
     type_name: str | None
     values: list[Expr] | None
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -160,6 +164,12 @@ class ExprStmt(Node):
 
 @dataclass
 class DoStmt(Node):
+    body: list["Stmt"]
+    tags: list[str] = field(default_factory=list)
+
+
+@dataclass
+class DeferStmt(Node):
     body: list["Stmt"]
     tags: list[str] = field(default_factory=list)
 
@@ -232,6 +242,7 @@ class FuncDecl(Node):
     params: list[Param]
     body: list["Stmt"]
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -242,6 +253,34 @@ class ClassDecl(Node):
     fields: list[Declare]
     methods: list[FuncDecl]
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class StructDecl(Node):
+    name: str
+    visibility: str
+    fields: list[Declare]
+    methods: list[FuncDecl]
+    tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class EnumMemberDecl:
+    line: int
+    column: int
+    name: str
+    value_expr: Expr | None = None
+
+
+@dataclass
+class EnumDecl(Node):
+    name: str
+    visibility: str
+    members: list[EnumMemberDecl]
+    tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -303,6 +342,7 @@ Stmt = (
     | Assign
     | ExprStmt
     | DoStmt
+    | DeferStmt
     | IfStmt
     | SwitchStmt
     | WhileStmt
@@ -311,6 +351,8 @@ Stmt = (
     | ForInStmt
     | FuncDecl
     | ClassDecl
+    | StructDecl
+    | EnumDecl
     | PyImportStmt
     | TryStmt
     | ThrowStmt

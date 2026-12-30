@@ -1,0 +1,367 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Olitin",
+  "scopeName": "source.olitin",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#tags"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#builtins"
+    },
+    {
+      "include": "#functions"
+    },
+    {
+      "include": "#operators"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.olitin",
+          "begin": "\\|>",
+          "end": "<"
+        },
+        {
+          "name": "comment.line.pipe.olitin",
+          "match": "\\|.*$"
+        }
+      ]
+    },
+    "tags": {
+      "patterns": [
+        {
+          "name": "entity.name.tag.decorator.olitin",
+          "match": "@[A-Za-z_][A-Za-z0-9_]*"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.olitin",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.olitin",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.olitin",
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.olitin",
+              "match": "\\\\."
+            }
+          ]
+        },
+        {
+          "name": "string.template.olitin",
+          "begin": "`",
+          "end": "`",
+          "patterns": [
+            {
+              "name": "constant.character.escape.olitin",
+              "match": "\\\\."
+            },
+            {
+              "name": "meta.embedded.block.olitin",
+              "begin": "\\{",
+              "beginCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.begin.olitin"
+                }
+              },
+              "end": "\\}",
+              "endCaptures": {
+                "0": {
+                  "name": "punctuation.section.embedded.end.olitin"
+                }
+              },
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.olitin",
+          "match": "\\b\\d+(?:\\.\\d+)?(?:ir[1-9][0-9]*|fri|ir|fr|i|f)?\\b|\\B\\.\\d+(?:ir[1-9][0-9]*|fri|ir|fr|i|f)?\\b"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "comment": "Class declaration with optional local/global/l/g and extends",
+          "match": "(?:^|(?<=;))\\s*(?:\\b(local|global|l|g)\\s+)?\\b(class)\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s+(extends)\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.visibility.olitin"
+            },
+            "2": {
+              "name": "storage.type.class.olitin"
+            },
+            "3": {
+              "name": "entity.name.type.class.olitin"
+            },
+            "4": {
+              "name": "storage.modifier.extends.olitin"
+            },
+            "5": {
+              "name": "entity.other.inherited-class.olitin"
+            }
+          }
+        },
+        {
+          "comment": "PyImport with optional local/global/l/g",
+          "match": "(?:^|(?<=;))\\s*\\b(local|global|l|g)\\s+(?=pyimport\\b|from\\b)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.visibility.olitin"
+            }
+          }
+        },
+        {
+          "comment": "Named function declaration with optional visibility (l/g), return type (i/f/s/b/t/void), function/fn, name, and typed parameters",
+          "begin": "(?:^|(?<=;))\\s*(?:\\b(local|global|l|g)\\s+)?(?:\\b(int|integer|float|string|str|bool|boolean|table|color|void|i|f|s|b|t)\\s+)?\\b(function|fn)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(\\()",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.modifier.visibility.olitin"
+            },
+            "2": {
+              "name": "storage.type.primitive.olitin"
+            },
+            "3": {
+              "name": "storage.type.function.olitin"
+            },
+            "4": {
+              "name": "entity.name.function.olitin"
+            },
+            "5": {
+              "name": "punctuation.definition.parameters.begin.olitin"
+            }
+          },
+          "end": "\\)",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.parameters.end.olitin"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#params"
+            }
+          ]
+        },
+        {
+          "comment": "Anonymous function expression with optional return type and typed parameters",
+          "begin": "(?:\\b(int|integer|float|string|str|bool|boolean|table|color|void)\\s+)?\\b(function|fn)\\s*(\\()",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.type.primitive.olitin"
+            },
+            "2": {
+              "name": "storage.type.function.olitin"
+            },
+            "3": {
+              "name": "punctuation.definition.parameters.begin.olitin"
+            }
+          },
+          "end": "\\)",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.parameters.end.olitin"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#params"
+            }
+          ]
+        },
+        {
+          "comment": "Variable declaration supporting full and short forms (l c i v x = 10)",
+          "match": "(?:^|(?<=[;{]))\\s*(?:\\b(local|global|l|g)\\s+)?(?:\\b(const|c)\\s+)?(?:\\b(int|integer|float|string|str|bool|boolean|table|color|i|f|s|b|t)\\s+)?\\b(variable|v)\\s+(?=[A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.visibility.olitin"
+            },
+            "2": {
+              "name": "storage.modifier.const.olitin"
+            },
+            "3": {
+              "name": "storage.type.primitive.olitin"
+            },
+            "4": {
+              "name": "storage.modifier.variable.olitin"
+            }
+          }
+        }
+      ]
+    },
+    "params": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "comment": "Typed / const parameter with full or short forms (c i a = 5)",
+          "match": "(?:^|(?<=[,(]))\\s*(?:\\b(const|c)\\s+)?(?:\\b(int|integer|float|string|str|bool|boolean|table|color|i|f|s|b|t)\\s+)?(?:\\b(variable)\\s+)?([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:=|,|\\)|$))",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.const.olitin"
+            },
+            "2": {
+              "name": "storage.type.primitive.olitin"
+            },
+            "3": {
+              "name": "storage.modifier.variable.olitin"
+            },
+            "4": {
+              "name": "variable.parameter.olitin"
+            }
+          }
+        },
+        {
+          "include": "#constants"
+        },
+        {
+          "include": "#operators"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.selfReturn.olitin",
+          "match": "\\bselfReturn\\b"
+        },
+        {
+          "name": "keyword.control.return.olitin",
+          "match": "\\breturn\\b"
+        },
+        {
+          "name": "keyword.control.olitin",
+          "match": "\\b(if|then|else|elseif|switch|case|default|end|while|do|for|in|repeat|until|break|continue|try|catch|finally|throw|with|as|delay|pyimport|from)\\b"
+        },
+        {
+          "name": "storage.modifier.visibility.olitin",
+          "match": "\\b(local|global)\\b"
+        },
+        {
+          "name": "storage.modifier.const.olitin",
+          "match": "\\bconst\\b"
+        },
+        {
+          "name": "storage.modifier.variable.olitin",
+          "match": "\\bvariable\\b"
+        },
+        {
+          "name": "storage.modifier.olitin",
+          "match": "\\b(extends|new)\\b"
+        },
+        {
+          "name": "keyword.operator.logical.olitin",
+          "match": "\\b(and|or|not)\\b"
+        },
+        {
+          "name": "variable.language.this.olitin",
+          "match": "\\b(this|super|Parent(?:[1-9][0-9]*|\\*)?)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.olitin",
+          "match": "\\b(int|integer|float|string|str|bool|boolean|table|color|void)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.olitin",
+          "match": "\\b(true|false|null)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.olitin",
+          "match": "\\b(print|input|wait|type|isinstance|tostring|toint|tofloat|tobool|len|pairs|ipairs|range|error|require)\\b"
+        },
+        {
+          "name": "support.class.library.olitin",
+          "match": "\\b(math|table|string|color|Color3|io|task)\\b"
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.call.olitin"
+            }
+          }
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.conversion.olitin",
+          "match": "#(?:ir[1-9][0-9]*|fri|ir|fr|int|integer|float|string|str|bool|boolean|i|f|s|b)\\b"
+        },
+        {
+          "name": "keyword.operator.olitin",
+          "match": "\\\\/=|\\\\/|==|!=|~=|<=|>=|\\*\\*=|//=|\\+=|-=|\\*=|/=|%=|\\*\\*|//|\\.\\.|[=+\\-*/%<>]"
+        }
+      ]
+    }
+  }
+}

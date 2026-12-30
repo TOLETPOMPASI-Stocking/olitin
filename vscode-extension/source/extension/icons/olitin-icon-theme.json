@@ -1,0 +1,15 @@
+{
+  "iconDefinitions": {
+    "_olitin": {
+      "iconPath": "./olitin_icon_128.png"
+    }
+  },
+  "fileExtensions": {
+    "oli": "_olitin",
+    "olitin": "_olitin",
+    "ol": "_olitin"
+  },
+  "languageIds": {
+    "olitin": "_olitin"
+  }
+}

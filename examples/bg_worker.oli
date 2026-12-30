@@ -1,0 +1,5 @@
+| Arka planda calisan ve baska dosyadan iptal edilebilen worker dosyasi.
+
+print("[worker] Basladi, 10 saniye bekleniyor...")
+wait(10)
+print("[worker] BU SATIR IPTAL EDILDIGI ICIN GORUNMEMELI!")

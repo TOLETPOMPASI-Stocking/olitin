@@ -1,0 +1,241 @@
+{
+  "name": "olitin-language",
+  "displayName": "Olitin Language Support",
+  "description": "Syntax highlighting (including short forms), customizable highlight colors, autocomplete, snippets, file icons, and Run/Stop buttons for Olitin (.oli, .olitin).",
+  "version": "0.5.2",
+  "publisher": "olitin",
+  "icon": "images/olitin_icon_128.png",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Themes"
+  ],
+  "keywords": [
+    "olitin",
+    "oli",
+    "language",
+    "syntax",
+    "colors",
+    "lua",
+    "python"
+  ],
+  "activationEvents": [
+    "onLanguage:olitin",
+    "onCommand:olitin.runFile",
+    "onCommand:olitin.stopFile",
+    "onCommand:olitin.openRepl",
+    "onCommand:olitin.customizeColors",
+    "onCommand:olitin.resetColors"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "olitin",
+        "aliases": [
+          "Olitin",
+          "olitin"
+        ],
+        "extensions": [
+          ".oli",
+          ".olitin",
+          ".ol"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./images/olitin_icon_128.png",
+          "dark": "./images/olitin_icon_128.png"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "olitin",
+        "scopeName": "source.olitin",
+        "path": "./syntaxes/olitin.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "olitin",
+        "path": "./snippets/olitin.json"
+      }
+    ],
+    "iconThemes": [
+      {
+        "id": "olitin-file-icons",
+        "label": "Olitin File Icons",
+        "path": "./icons/olitin-icon-theme.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "olitin.runFile",
+        "title": "Olitin: Run File",
+        "icon": "$(play)"
+      },
+      {
+        "command": "olitin.stopFile",
+        "title": "Olitin: Stop Running File",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "olitin.openRepl",
+        "title": "Olitin: Open Interactive REPL",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "olitin.customizeColors",
+        "title": "Olitin: Customize Highlight Colors",
+        "icon": "$(symbol-color)"
+      },
+      {
+        "command": "olitin.resetColors",
+        "title": "Olitin: Reset Highlight Colors to Theme Defaults"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "when": "editorLangId == olitin",
+          "command": "olitin.runFile",
+          "group": "navigation@1"
+        },
+        {
+          "when": "editorLangId == olitin && olitin.isRunning",
+          "command": "olitin.stopFile",
+          "group": "navigation@2"
+        },
+        {
+          "when": "editorLangId == olitin",
+          "command": "olitin.customizeColors",
+          "group": "navigation@3"
+        }
+      ],
+      "explorer/context": [
+        {
+          "when": "resourceExtname == .oli || resourceExtname == .olitin || resourceExtname == .ol",
+          "command": "olitin.runFile",
+          "group": "navigation"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "olitin.runFile",
+        "key": "ctrl+alt+r",
+        "mac": "cmd+alt+r",
+        "when": "editorLangId == olitin"
+      },
+      {
+        "command": "olitin.stopFile",
+        "key": "ctrl+alt+s",
+        "mac": "cmd+alt+s",
+        "when": "editorLangId == olitin && olitin.isRunning"
+      }
+    ],
+    "configuration": [
+      {
+        "title": "Olitin: General",
+        "order": 1,
+        "properties": {
+          "olitin.executablePath": {
+            "type": "string",
+            "default": "olitin",
+            "description": "Path to olitin.exe / olitin.bat or the global 'olitin' command on PATH."
+          }
+        }
+      },
+      {
+        "title": "Olitin: Highlight Colors",
+        "order": 2,
+        "properties": {
+          "olitin.colors.localGlobal": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for visibility modifiers: local, global, l, g (e.g. #569CD6). Leave empty for theme default."
+          },
+          "olitin.colors.const": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for const / c modifier (e.g. #FF79C6). Leave empty for theme default."
+          },
+          "olitin.colors.variable": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for variable / v keyword (e.g. #C586C0). Leave empty for theme default."
+          },
+          "olitin.colors.types": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for types: int, float, string, bool, table, color, void, i, f, s, b, t (e.g. #4EC9B0)."
+          },
+          "olitin.colors.selfReturn": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for selfReturn keyword (e.g. #FF9E64)."
+          },
+          "olitin.colors.return": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for return keyword (e.g. #F7768E)."
+          },
+          "olitin.colors.keywords": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for control keywords: if, then, else, switch, case, for, while, repeat, try, catch, with, delay, pyimport, end."
+          },
+          "olitin.colors.tags": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for @Tags: @NoNullable, @NoPrintCancel, @NoAssignCancel, @NoSelfReturnEffect (e.g. #E0AF68)."
+          },
+          "olitin.colors.thisSuper": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for this, super, Parent, ParentN, Parent* (e.g. #7DCFFF)."
+          },
+          "olitin.colors.functions": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for function / fn keyword and function names (e.g. #DCDCAA)."
+          },
+          "olitin.colors.classes": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for class, extends, and class names (e.g. #4EC9B0)."
+          },
+          "olitin.colors.builtins": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for built-ins and libraries: print, input, wait, require, math, table, string, color, Color3, task, io."
+          },
+          "olitin.colors.strings": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for strings and template strings (e.g. #CE9178)."
+          },
+          "olitin.colors.numbers": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for numbers and suffixes like 8f, 8.5ir, 5ir10, 33.33fri (e.g. #B5CEA8)."
+          },
+          "olitin.colors.comments": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for | line comments and |>...< block comments (e.g. #6A9955)."
+          },
+          "olitin.colors.operators": {
+            "type": "string",
+            "default": "",
+            "description": "Hex color for operators and # conversions (#ir, #fr, #fri, \\/...\\/, .., +=)."
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,64 @@
+| Olitin v0.2 Showcase (.oli)
+
+local const int variable start = 10
+global float variable score = 8 | int -> float (8.0)
+variable emptyVar | default null
+
+print("Start:", start, "| Score:", score, "| Empty:", emptyVar)
+
+| Sayi donusumleri ve yuvarlama
+float variable raw = 8.5
+int variable truncated = raw#i
+int variable rounded = raw#ir
+float variable halfed = 10#fr
+float variable nearestHalf = (100 / 3)#fri
+int variable roundedTen = 5#ir10
+print("i:", truncated, "ir:", rounded, "fr:", halfed, "fri:", nearestHalf, "ir10:", roundedTen)
+
+| Kok alma ve bilesik atamalar
+variable sq = \/25\/
+variable cube = 3\/27\/
+variable r = 27
+r \/= 3
+print("sqrt(25):", sq, "cbrt(27):", cube, "27 \\/= 3:", r)
+
+| 1-tabanli tablolar
+table variable bag = {"elma", "armut", puan = 100}
+print("1. eleman:", bag[1], "| puan:", bag.puan)
+bag[3] = "muz"
+print("Toplam eleman:", len(bag))
+
+| if / else if / else / end ve this.Parent shadowing
+variable dış = 5
+if dış >= 5 then
+    local variable dış = 50
+    this.Parent.dış = dış
+end
+print("Shadow sonrasi dış:", dış)
+
+| Template ici kod, selfReturn, return ve Tag'ler
+print(`Sonuc: {variable gizli = 5; if gizli >= 5 then selfReturn gizli else return end}`)
+print("Global olan gizli:", gizli)
+
+variable a = print(`iptal olur {if 5 >= 3 then return 15 else selfReturn "No" end}`)
+print("return ile yakalanan a:", a)
+
+@NoPrintCancel
+variable b = print(`bunu yine basar {if 5 >= 3 then return 99 else selfReturn "No" end}`)
+print("NoPrintCancel b:", b)
+
+| selfReturn bir alt satira etki etme
+if true then
+    if true then
+        selfReturn 42
+    end
+    variable gelen
+    print("selfReturn'den gelen:", gelen)
+end
+
+| while dongusu
+variable sayac = 3
+while sayac > 0 do
+    print("Geri sayim:", sayac)
+    sayac -= 1
+end

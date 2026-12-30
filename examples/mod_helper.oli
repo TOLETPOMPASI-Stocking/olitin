@@ -1,0 +1,8 @@
+| Yardimci modul: local gizli kalir, global disari acilir.
+
+local string variable gizliSifre = "TOP_SECRET"
+global string variable surum = "0.4"
+
+int function kare(int x)
+    return x * x
+end

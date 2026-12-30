@@ -1,0 +1,101 @@
+{
+  "comments": {
+    "lineComment": "|",
+    "blockComment": [
+      "|>",
+      "<"
+    ]
+  },
+  "brackets": [
+    [
+      "{",
+      "}"
+    ],
+    [
+      "[",
+      "]"
+    ],
+    [
+      "(",
+      ")"
+    ]
+  ],
+  "autoClosingPairs": [
+    {
+      "open": "{",
+      "close": "}"
+    },
+    {
+      "open": "[",
+      "close": "]"
+    },
+    {
+      "open": "(",
+      "close": ")"
+    },
+    {
+      "open": "\"",
+      "close": "\"",
+      "notIn": [
+        "string"
+      ]
+    },
+    {
+      "open": "'",
+      "close": "'",
+      "notIn": [
+        "string"
+      ]
+    },
+    {
+      "open": "`",
+      "close": "`",
+      "notIn": [
+        "string"
+      ]
+    },
+    {
+      "open": "|>",
+      "close": "<",
+      "notIn": [
+        "string"
+      ]
+    }
+  ],
+  "surroundingPairs": [
+    [
+      "{",
+      "}"
+    ],
+    [
+      "[",
+      "]"
+    ],
+    [
+      "(",
+      ")"
+    ],
+    [
+      "\"",
+      "\""
+    ],
+    [
+      "'",
+      "'"
+    ],
+    [
+      "`",
+      "`"
+    ]
+  ],
+  "folding": {
+    "markers": {
+      "start": "^\\s*(?:local\\s+|global\\s+|l\\s+|g\\s+)?(?:class|function|fn|if|while|for|repeat|switch|try|with|do|delay)\\b",
+      "end": "^\\s*(?:end|until)\\b"
+    }
+  },
+  "indentationRules": {
+    "increaseIndentPattern": "^\\s*(?:(?:local|global|l|g)\\s+)?(?:(?:int|integer|float|string|str|bool|boolean|table|color|void|i|f|s|b|t)\\s+)?(?:function|fn|class|if|else\\s+if|elseif|else|while|for|repeat|switch|case|default|try|catch|finally|with|do)\\b.*$",
+    "decreaseIndentPattern": "^\\s*(?:end|else|elseif|until|catch|finally|case|default)\\b"
+  }
+}

@@ -1,0 +1,69 @@
+| Olitin v0.3 Showcase (.oli)
+
+with color.cyan do
+    print("=== OLITIN v0.3 DEMO ===")
+end
+
+| 1. Hibrit Fonksiyonlar (Lua + C/Java + coklu return)
+local int function topla(int a, int b = 10)
+    return a + b
+end
+
+function bolVeKalan(int x, int y)
+    return x // y, x % y
+end
+
+variable bolum, kalan = bolVeKalan(17, 5)
+print("topla(7):", topla(7), "| 17 / 5 -> bolum:", bolum, "kalan:", kalan)
+
+| 2. Zincirleme donusumler (dot-chaining)
+print("(3 + 5).tostring:", (3 + 5).tostring, "| tipi:", (3 + 5).tostring.type)
+print('"42".toint + 8 =', "42".toint + 8, '| tobool("true") =', tobool("true"))
+
+| 3. Standalone do..end + coklu selfReturn
+do
+    selfReturn "Olitin", 2026
+end
+variable dil, yil
+print("selfReturn'den gelenler:", dil, yil)
+
+| 4. for (sayisal + pairs/ipairs), repeat..until ve `in` operatoru
+table variable meyveler = {"elma", "armut"}
+table.insert(meyveler, "muz")
+meyveler["favori"] = "kiraz"
+for i, m in ipairs(meyveler) do
+    print(i .. ".", m.upper())
+end
+
+if "muz" in meyveler then
+    print(color.lime.paint("Muz tabloda bulundu!"))
+end
+
+variable s = 0
+repeat
+    s += 1
+until s == 3
+print("repeat..until sonucu:", s)
+
+| 5. Luau table.freeze + try/catch/finally
+table variable sabit = table.freeze({10, 20, 30})
+try
+    sabit[1] = 999
+catch err
+    with color.yellow do
+        print("Freeze hatasi yakalandi:", err)
+    end
+finally
+    print("try/catch/finally tamamlandi.")
+end
+
+| 6. Luau math + string + Color3 (RGB / HSV / Hex / Lerp)
+color variable c1 = Color3.fromHex("#FF5500")
+color variable c2 = Color3.fromHSV(0.6, 1, 1)
+color variable orta = c1.Lerp(c2, 0.5)
+print(orta.paint("Color3 Lerp Hex: " .. orta.hex))
+print("math.clamp(50, 0, 10) =", math.clamp(50, 0, 10), "| math.round(4.6) =", math.round(4.6))
+
+| 7. Asenkron delay (kisa ve blok yazimi)
+delay(0.15, print(color.green.paint("[delay] 0.15sn sonra calisti!")))
+print("[ana akis] delay beklenmeden devam etti...")

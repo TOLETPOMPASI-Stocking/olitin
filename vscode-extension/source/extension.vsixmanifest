@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema/2011/design">
+  <Metadata>
+    <Identity Language="en-US" Id="olitin-language" Version="0.5.2" Publisher="olitin" />
+    <DisplayName>Olitin Language Support</DisplayName>
+    <Description xml:space="preserve">Syntax highlighting (including short forms), customizable highlight colors, autocomplete, snippets, file icons, and Run/Stop buttons for Olitin (.oli, .olitin).</Description>
+    <Tags>olitin,oli,language,syntax,colors,snippets,themes</Tags>
+    <Categories>Programming Languages,Snippets,Themes</Categories>
+    <GalleryFlags>Public</GalleryFlags>
+    <Properties>
+      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="^1.75.0" />
+      <Property Id="Microsoft.VisualStudio.Code.ExtensionDependencies" Value="" />
+      <Property Id="Microsoft.VisualStudio.Code.ExtensionPack" Value="" />
+      <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="ui,workspace" />
+    </Properties>
+    <License>extension/LICENSE</License>
+    <Icon>extension/images/olitin_icon_128.png</Icon>
+  </Metadata>
+  <Installation>
+    <InstallationTarget Id="Microsoft.VisualStudio.Code" />
+  </Installation>
+  <Dependencies />
+  <Assets>
+    <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/images/olitin_icon_128.png" Addressable="true" />
+  </Assets>
+</PackageManifest>

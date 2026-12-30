@@ -1,0 +1,77 @@
+| Olitin v0.4 Showcase (.oli)
+
+with color.cyan do
+    print("=== OLITIN v0.4 DEMO ===")
+end
+
+| 1. Class + Kalitim (extends, super, this, isinstance)
+class Oyuncu
+    int variable can = 100
+    string variable ad
+
+    function init(string ad)
+        this.ad = ad
+    end
+
+    void function hasarAl(int miktar)
+        this.can -= miktar
+    end
+
+    string function tostring()
+        return `Oyuncu({this.ad}, can={this.can})`
+    end
+end
+
+class Patron extends Oyuncu
+    int variable zirh = 50
+
+    function init(string ad, int zirh = 50)
+        super(ad)
+        this.zirh = zirh
+    end
+
+    void function hasarAl(int miktar)
+        local int variable net = math.max(0, miktar - this.zirh)
+        super.hasarAl(net)
+    end
+end
+
+variable kahraman = Oyuncu("Ahmet")
+variable boss = Patron("Ejderha", zirh = 20)
+boss.hasarAl(35)
+print("Kahraman:", kahraman, "| Boss:", boss, "| Oyuncu mu?:", isinstance(boss, Oyuncu))
+
+| 2. switch / case / default
+variable komut = "saldir"
+switch komut
+    case "kos", "kac":
+        print("Kaciliyor!")
+    case "saldir":
+        print(color.red.paint("Saldiri basladi!"))
+    default:
+        print("Bekleniyor...")
+end
+
+| 3. pyimport (Python kütüphanelerini Olitin syntax'iyla kullanma)
+pyimport json
+from datetime pyimport date
+
+table variable veri = {ad = "Olitin", puan = 100, ozellikler = {"class", "pyimport", "task"}}
+string variable jsonMetin = json.dumps(veri, indent = 2)
+print("Python json.dumps:\n" .. jsonMetin)
+print("Bugunun tarihi (Python date.today()):", date.today())
+
+| 4. require() ile coklu dosya (local gizli, global acik)
+variable helper = require("mod_helper")
+print("mod_helper surum:", helper.surum, "| kare(6):", helper.kare(6), "| gizli:", helper.gizliSifre)
+
+| 5. task.cancel & baska dosyadaki wait'i aninda iptal etme!
+variable iptalEdilecek = delay(5, print("Bu delay hic calismayacak!"))
+task.cancel(iptalEdilecek)
+print("Delay iptal edildi mi?:", iptalEdilecek.isCancelled)
+
+variable worker = task.runFile("bg_worker.oli")
+wait(0.1)
+task.cancel(worker)
+task.join(worker)
+print(color.green.paint("bg_worker.oli icindeki 10sn'lik wait() aninda iptal edildi!"))

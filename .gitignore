@@ -1,0 +1,16 @@
+# Bundled Python runtime and compiled installers (upload to GitHub Releases instead)
+python/
+dist/
+olitin.exe
+*.vsix
+*.exe
+
+# Python cache files
+__pycache__/
+*.pyc
+*.pyo
+
+# Local test / benchmark / editor folders
+race/
+OtherFiles/
+.vscode/

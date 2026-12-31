@@ -1,0 +1,83 @@
+| Olitin v0.5.5 Showcase: space3d (Materials, Textures, Physics, Gravity, Weld & Mutual Link, Skybox, Look/Right/Up Vectors, glide+Vec3)
+
+import space3d
+import glide
+from space3d import Vec3, Vec2, Mesh, Material, Texture
+
+richPrint("<b><font color=\"#00FFAA\">=== OLITIN v0.5.5 SPACE3D DEMO ===</font></b>")
+print("Aktif 3D motor:", space3d.backend())
+
+variable scene = space3d.Scene(800, 600, "Olitin v0.5.5 Space3D Demo")
+scene.floorY = -2.5
+scene.setSkybox({ top = color.navy, bottom = color.cyan })
+
+| 1. Zemin (Straight: 0 yansima, anchored = true)
+variable zemin = scene.add(Mesh.plane(16.0, 16.0), {
+    position = Vec3(0, -2.5, 8),
+    color = color.gray,
+    material = Material.Straight,
+    anchored = true
+})
+
+| 2. Dokulu Smooth Kup (Yerlesik dama dokusu veya kendi .png/.jpg dosyan!)
+variable kup = scene.add(Mesh.cube(2.0), {
+    position = Vec3(0, 0.5, 7),
+    color = color.white,
+    material = Material.Smooth,
+    texture = Texture.checker(color.cyan, color.navy, 64, 4),
+    anchored = true
+})
+
+| 3. Shiny Isik Kuresi (Kendi renginde parlar VE etraftaki kupu aydinlatir!)
+variable isik = scene.add(Mesh.sphere(0.45), {
+    position = Vec3(-2.5, 1.8, 6.0),
+    color = color.gold,
+    material = Material.Shiny,
+    lightRange = 12.0,
+    lightIntensity = 1.6,
+    anchored = true
+})
+
+| 4. Glass (Yari saydam cam) + Neon (Parlar ama isik sacmaz)
+variable cam = scene.add(Mesh.box(1.5, 2.2, 0.3), {
+    position = Vec3(2.4, 0.2, 6.5),
+    color = color.cyan,
+    material = Material.Glass,
+    anchored = true
+})
+
+variable neon = scene.add(Mesh.cylinder(0.25, 2.0), {
+    position = Vec3(2.4, 0.2, 7.8),
+    color = color.magenta,
+    material = Material.Neon,
+    anchored = true
+})
+
+| 5. Roblox tarzi lookVector / rightVector / upVector (-rightVector = leftVector)
+print("Kup lookVector:", kup.lookVector, "| leftVector:", -kup.rightVector, "| upVector:", kup.upVector)
+
+| 6. glide ile Shiny isik kuresini OutIn egrisiyle havada gezdir!
+glide.create(isik, {
+    duration = 2.2,
+    style = glide.Style.Sine,
+    direction = glide.Direction.OutIn,
+    repeat = -1,
+    yoyo = true,
+    autoPlay = true
+}, {
+    position = Vec3(2.5, 1.8, 5.5),
+    color = color.magenta
+})
+
+| 7. Sahneyi calistir (ESC ile cikis; W/A/S/D ile kamera hareketi)
+scene.camera.position = Vec3(0, 1.2, 0.5)
+scene.camera.lookAt(kup)
+
+scene.run((dt) => do
+    kup.rotation = kup.rotation + Vec3(20 * dt, 50 * dt, 0)
+    local float variable hiz = 5.0 * dt
+    if scene.isKeyDown("W") then scene.camera.position = scene.camera.position + scene.camera.lookVector * hiz end
+    if scene.isKeyDown("S") then scene.camera.position = scene.camera.position - scene.camera.lookVector * hiz end
+    if scene.isKeyDown("D") then scene.camera.position = scene.camera.position + scene.camera.rightVector * hiz end
+    if scene.isKeyDown("A") then scene.camera.position = scene.camera.position - scene.camera.rightVector * hiz end
+end)

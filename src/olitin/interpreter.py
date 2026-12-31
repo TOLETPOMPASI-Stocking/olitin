@@ -1118,12 +1118,15 @@ class Interpreter:
         if locked_type not in ("int", "float", "string", "bool", "table", "color"):
             type_b = self.scope.resolve_binding(locked_type)
             type_val = type_b.value if type_b is not None else self.builtins.get(locked_type)
+            _BK = {"Glide":"glide","Task":"task","Vec3":"vec3","Vec2":"vec2","Mesh":"mesh","Object3D":"object3d","Camera":"camera3d","Scene":"scene3d","Texture":"texture","Skybox":"skybox","Sound":"sound","Weld":"weld","Link":"link","Bone":"bone"}
             if type_val is None:
-                if locked_type == "Glide" and value.kind == "glide":
-                    return value
-                if locked_type == "Task" and value.kind == "task":
-                    return value
+                if locked_type in _BK:
+                    if value.kind == _BK[locked_type]: return value
+                    raise OlitinError(f"cannot set '{name}' to {phrase(value.kind)}, this variable is {phrase(locked_type)}", line, column, self.filename)
                 raise OlitinError(f"unknown type '{locked_type}'", line, column, self.filename)
+            if type_val.kind in ("builtin", "table") and locked_type in _BK:
+                if value.kind == _BK[locked_type]: return value
+                raise OlitinError(f"cannot set '{name}' to {phrase(value.kind)}, this variable is {phrase(locked_type)}", line, column, self.filename)
             if type_val.kind == "class":
                 if value.kind == "instance" and value.data.cls.is_subclass_of(type_val.data):
                     return value
@@ -1417,6 +1420,9 @@ class Interpreter:
                 except Exception as err:
                     raise OlitinError(f"Python attribute assignment failed: {err}", target.line, target.column, self.filename)
                 return
+            if container.kind in ("object3d","camera3d","scene3d","sound","weld","link","bone"):
+                from olitin.libs.space3d import assign_space3d_member
+                if assign_space3d_member(self, container, target.member, op, rhs, stmt, target): return
             if container.kind == "table":
                 key = Value("string", target.member)
                 table: Table = container.data
@@ -2918,12 +2924,12 @@ class Interpreter:
         return binding.value
 
     def _unary(self, op: str, value: Value, expr: Unary) -> Value:
-        if op == "not":
-            return FALSE if is_truthy(value) else TRUE
+        if op == "not": return FALSE if is_truthy(value) else TRUE
+        if value.kind == "vec3": return value if op == "+" else Value("vec3", -value.data)
+        if value.kind == "vec2": return value if op == "+" else Value("vec2", -value.data)
         if value.kind not in ("int", "float"):
-            raise OlitinError(f"'{op}' expects an int or a float", expr.line, expr.column, self.filename)
-        if op == "+":
-            return value
+            raise OlitinError(f"'{op}' expects a number or vector", expr.line, expr.column, self.filename)
+        if op == "+": return value
         return make_int(-value.data) if value.kind == "int" else Value("float", -value.data)
 
     def _binary_op(self, op: str, left: Value, right: Value, node) -> Value:
@@ -2939,6 +2945,38 @@ class Interpreter:
 
         if op == "+" and left.kind == "string" and right.kind == "string":
             return Value("string", left.data + right.data)
+        if left.kind == "vec3" or right.kind == "vec3":
+            if left.kind == "vec3" and right.kind == "vec3":
+                if op == "+": return Value("vec3", left.data + right.data)
+                if op == "-": return Value("vec3", left.data - right.data)
+                if op == "*": return Value("vec3", left.data * right.data)
+                if op == "/":
+                    if right.data.x == 0 or right.data.y == 0 or right.data.z == 0: raise OlitinError("division by zero", node.line, node.column, self.filename)
+                    return Value("vec3", left.data / right.data)
+            elif left.kind == "vec3" and right.kind in ("int", "float"):
+                if op == "*": return Value("vec3", left.data * right.data)
+                if op == "/":
+                    if right.data == 0: raise OlitinError("division by zero", node.line, node.column, self.filename)
+                    return Value("vec3", left.data / right.data)
+            elif left.kind in ("int", "float") and right.kind == "vec3" and op == "*":
+                return Value("vec3", right.data * left.data)
+            raise OlitinError(f"cannot apply '{op}' to {phrase(left.kind)} and {phrase(right.kind)}", node.line, node.column, self.filename)
+        if left.kind == "vec2" or right.kind == "vec2":
+            if left.kind == "vec2" and right.kind == "vec2":
+                if op == "+": return Value("vec2", left.data + right.data)
+                if op == "-": return Value("vec2", left.data - right.data)
+                if op == "*": return Value("vec2", left.data * right.data)
+                if op == "/":
+                    if right.data.x == 0 or right.data.y == 0: raise OlitinError("division by zero", node.line, node.column, self.filename)
+                    return Value("vec2", left.data / right.data)
+            elif left.kind == "vec2" and right.kind in ("int", "float"):
+                if op == "*": return Value("vec2", left.data * right.data)
+                if op == "/":
+                    if right.data == 0: raise OlitinError("division by zero", node.line, node.column, self.filename)
+                    return Value("vec2", left.data / right.data)
+            elif left.kind in ("int", "float") and right.kind == "vec2" and op == "*":
+                return Value("vec2", right.data * left.data)
+            raise OlitinError(f"cannot apply '{op}' to {phrase(left.kind)} and {phrase(right.kind)}", node.line, node.column, self.filename)
 
         if op in ("<", "<=", ">", ">="):
             if (left.kind in ("int", "float") and right.kind in ("int", "float")) or (

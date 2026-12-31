@@ -325,8 +325,8 @@ class StdLib:
             return Value("string", v.data.struct.name)
         if v.kind == "enum_member":
             return Value("string", v.data.enum.name)
-        if v.kind == "glide":
-            return Value("string", "Glide")
+        _S3D = {"glide":"Glide","vec3":"Vec3","vec2":"Vec2","mesh":"Mesh","object3d":"Object3D","camera3d":"Camera","scene3d":"Scene","texture":"Texture","skybox":"Skybox","sound":"Sound","weld":"Weld","link":"Link","bone":"Bone"}
+        if v.kind in _S3D: return Value("string", _S3D[v.kind])
         return Value("string", v.kind)
 
     def _b_isinstance(self, args: list[Value], node) -> Value:
@@ -348,6 +348,9 @@ class StdLib:
             return FALSE
         if cls.kind == "native_type":
             return TRUE if obj.kind == cls.data.value_kind else FALSE
+        if cls.kind == "builtin":
+            _CK = {"space3d.Vec3":"vec3","space3d.Vec2":"vec2","space3d.Scene":"scene3d","space3d.Skybox":"skybox","space3d.Sound":"sound"}
+            if cls.data.name in _CK: return TRUE if obj.kind == _CK[cls.data.name] else FALSE
         if cls.kind == "pyobject" and isinstance(cls.data.obj, type):
             py_obj = olitin_to_py(obj, self.interp, node)
             return TRUE if isinstance(py_obj, cls.data.obj) else FALSE
@@ -1330,8 +1333,8 @@ class StdLib:
                 return Value("string", target.data.struct.name)
             if target.kind == "enum_member":
                 return Value("string", target.data.enum.name)
-            if target.kind == "glide":
-                return Value("string", "Glide")
+            _S3D = {"glide":"Glide","vec3":"Vec3","vec2":"Vec2","mesh":"Mesh","object3d":"Object3D","camera3d":"Camera","scene3d":"Scene","texture":"Texture","skybox":"Skybox","sound":"Sound","weld":"Weld","link":"Link","bone":"Bone"}
+            if target.kind in _S3D: return Value("string", _S3D[target.kind])
             return Value("string", target.kind)
         if prop == "len":
             return self._b_len([target], node)
@@ -1522,6 +1525,13 @@ class StdLib:
             if member in AUTO_PROPS:
                 return self.eval_auto_prop(target, member, node)
             raise self._err(f"Glide has no property or method '.{member}'", node)
+
+        if target.kind in ("vec3","vec2","mesh","object3d","camera3d","scene3d","texture","skybox","sound","weld","link","bone"):
+            from olitin.libs.space3d import resolve_space3d_member
+            found = resolve_space3d_member(self, target, member, node)
+            if found is not None: return found
+            if member in AUTO_PROPS: return self.eval_auto_prop(target, member, node)
+            raise self._err(f"{target.kind} has no property or method '.{member}'", node)
 
         if target.kind == "task":
             h: TaskHandle = target.data

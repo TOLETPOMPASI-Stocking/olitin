@@ -525,7 +525,7 @@ def same_key(left: Value, right: Value) -> bool:
     if left.kind in (
         "table", "scope", "builtin", "function", "method", "static_method",
         "class", "instance", "struct", "enum", "enum_member",
-        "file", "iterator", "task", "super", "glide", "native_type",
+        "file", "iterator", "task", "super", "glide", "native_type", "mesh", "object3d", "camera3d", "scene3d", "texture", "skybox", "sound", "weld", "link", "bone",
     ):
         return left.data is right.data
     if left.kind == "struct_instance":
@@ -543,11 +543,11 @@ def values_equal(left: Value, right: Value) -> bool:
     if left.kind != right.kind:
         return False
     if left.kind == "color":
-        return (left.data.r255, left.data.g255, left.data.b255) == (
-            right.data.r255,
-            right.data.g255,
-            right.data.b255,
-        )
+        return (left.data.r255, left.data.g255, left.data.b255) == (right.data.r255, right.data.g255, right.data.b255)
+    if left.kind == "vec3":
+        return abs(left.data.x - right.data.x) < 1e-6 and abs(left.data.y - right.data.y) < 1e-6 and abs(left.data.z - right.data.z) < 1e-6
+    if left.kind == "vec2":
+        return abs(left.data.x - right.data.x) < 1e-6 and abs(left.data.y - right.data.y) < 1e-6
     if left.kind == "struct_instance":
         a: OlitinStructInstance = left.data
         b: OlitinStructInstance = right.data
@@ -559,7 +559,7 @@ def values_equal(left: Value, right: Value) -> bool:
     if left.kind in (
         "table", "scope", "builtin", "function", "method", "static_method",
         "class", "instance", "struct", "enum", "enum_member",
-        "file", "iterator", "task", "super", "glide", "native_type",
+        "file", "iterator", "task", "super", "glide", "native_type", "mesh", "object3d", "camera3d", "scene3d", "texture", "skybox", "sound", "weld", "link", "bone",
     ):
         return left.data is right.data
     return left.data == right.data
@@ -723,6 +723,28 @@ def display(value: Value, seen: set[int] | None = None) -> str:
     if value.kind == "glide":
         g = value.data
         return f"<Glide ({g.state}, {int(round(g.progress * 100))}%)>"
+    if value.kind == "vec3":
+        v = value.data
+        return f"Vec3({v.x:g}, {v.y:g}, {v.z:g})"
+    if value.kind == "vec2":
+        v = value.data
+        return f"Vec2({v.x:g}, {v.y:g})"
+    if value.kind == "mesh":
+        m = value.data
+        return f"<Mesh {m.name} ({len(m.vertices)}v, {len(m.faces)}f)>"
+    if value.kind == "object3d":
+        o = value.data
+        return f"<Object3D {o.name} ({o.material})>"
+    if value.kind == "camera3d": return "<Camera3D>"
+    if value.kind == "scene3d":
+        s = value.data
+        return f"<Scene '{s.title}' ({s.width}x{s.height}, {s.active_backend})>"
+    if value.kind == "texture": return f"<Texture {value.data.width}x{value.data.height}>"
+    if value.kind == "skybox": return "<Skybox>"
+    if value.kind == "sound": return f"<Sound {value.data.path!r}>"
+    if value.kind == "weld": return f"<Weld {value.data.part0.name} -> {value.data.part1.name}>"
+    if value.kind == "link": return f"<Link {value.data.part_a.name} <-> {value.data.part_b.name}>"
+    if value.kind == "bone": return f"<Bone {value.data.name}>"
     if value.kind == "native_type":
         return f"<type {value.data.name}>"
     if value.kind == "pyobject":

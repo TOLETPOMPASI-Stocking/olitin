@@ -1594,11 +1594,20 @@ class Parser:
                 self._expect(TokenKind.EQUAL, "'='")
                 value = self._expression()
                 fields.append(("index", key, value))
-            elif self._check(TokenKind.IDENT) and self._check_at(1, TokenKind.EQUAL):
-                name = self._advance()
+            elif (
+                self._peek().kind in (
+                    TokenKind.IDENT, TokenKind.TYPE, TokenKind.REPEAT, TokenKind.DELAY,
+                    TokenKind.DEFAULT, TokenKind.FROM, TokenKind.IN, TokenKind.AS,
+                    TokenKind.NEW, TokenKind.IMPORT, TokenKind.STRUCT, TokenKind.ENUM,
+                    TokenKind.DEFER, TokenKind.WITH, TokenKind.END,
+                )
+                and self._check_at(1, TokenKind.EQUAL)
+            ):
+                name_tok = self._advance()
+                key_name = str(name_tok.value) if name_tok.value is not None else name_tok.kind.name.lower()
                 self._advance()
                 value = self._expression()
-                fields.append(("name", name.value, value))
+                fields.append(("name", key_name, value))
             else:
                 fields.append(("item", self._expression()))
             self._skip_newlines()

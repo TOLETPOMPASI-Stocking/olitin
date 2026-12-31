@@ -375,7 +375,7 @@
         },
         {
           "name": "support.class.library.olitin",
-          "match": "\\b(math|table|string|color|Color3|io|task|glide|Glide)\\b"
+          "match": "\\b(math|table|string|color|Color3|io|task|glide|Glide|space3d|Vec3|Vec2|Mesh|Scene|Object3D|Camera|Material|Texture|Skybox|Sound|Weld|Link|Bone)\\b"
         }
       ]
     },

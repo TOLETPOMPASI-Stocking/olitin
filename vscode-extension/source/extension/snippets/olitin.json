@@ -239,5 +239,25 @@
       "|?(${1:true}) ${2:print(\"safe\")}$0"
     ],
     "description": "Error-safe situational comment with @SCES"
+  },
+  "Space3D Scene": {
+    "prefix": "s3d",
+    "body": [
+      "import space3d",
+      "from space3d import Vec3, Mesh, Material",
+      "",
+      "variable ${1:scene} = space3d.Scene(800, 600, \"${2:Olitin 3D}\")",
+      "variable ${3:cube} = ${1:scene}.add(Mesh.cube(2.0), {",
+      "\tposition = Vec3(0, 0, 5),",
+      "\tcolor = color.cyan,",
+      "\tmaterial = Material.${4:Smooth}",
+      "})",
+      "",
+      "${1:scene}.run((dt) => do",
+      "\t${3:cube}.rotation = ${3:cube}.rotation + Vec3(30 * dt, 60 * dt, 0)",
+      "\t$0",
+      "end)"
+    ],
+    "description": "Create a space3d 3D scene with a rotating cube"
   }
 }

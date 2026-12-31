@@ -1,6 +1,7 @@
 const vscode = require("vscode");
 const path = require("path");
 const fs = require("fs");
+const cp = require("child_process");
 
 const KEYWORDS = [
   "variable", "const", "local", "global", "void",
@@ -86,6 +87,10 @@ const MEMBER_MAP = {
   Color3: ["new", "fromRGB", "fromHSV", "fromHSL", "fromHex"],
   io: ["read", "write", "open"],
   glide: ["create", "value", "eval", "lerp", "Style", "Direction", "Glide"],
+  space3d: ["Scene", "Mesh", "Vec3", "Vec2", "Material", "Texture", "Skybox", "Sound", "playSound", "weld", "link", "Object3D", "Camera", "Weld", "Link", "Bone", "backend"],
+  Mesh: ["cube", "box", "pyramid", "sphere", "plane", "cylinder", "load", "loadOBJ", "loadFBX", "loadGLTF", "loadSTL", "loadPLY"],
+  Material: ["None", "Smooth", "Neon", "Shiny", "Straight", "Glass"],
+  Texture: ["load", "solid", "checker"],
   task: [
     "wait", "spawn", "delay", "runFile", "cancel", "wake", "cancelAll",
     "isCancelled", "isRunning", "isDone", "join", "current", "register", "get"
@@ -105,7 +110,13 @@ const CHAIN_PROPS = [
   ["play()", "Start or resume a Glide animation"],
   ["pause()", "Pause a running Glide animation"],
   ["resume()", "Resume a paused Glide animation"],
-  ["wait()", "Wait until a Glide animation finishes or is cancelled"]
+  ["wait()", "Wait until a Glide animation finishes or is cancelled"],
+  ["lookVector", "Forward unit Vec3 of a 3D Object or Camera"],
+  ["rightVector", "Right unit Vec3 of a 3D Object or Camera (negate for left)"],
+  ["upVector", "Up unit Vec3 of a 3D Object or Camera (negate for down)"],
+  ["weldTo()", "Rigidly weld another Object3D as Part1 to this Part0"],
+  ["linkWith()", "Mutually link two equal primary Object3D parts"],
+  ["playAnimation()", "Play a skeletal bone animation clip"]
 ];
 
 const COLOR_SCOPE_MAP = [
@@ -482,17 +493,144 @@ function scanDeprecatedSymbols(document, collection) {
   collection.set(document.uri, diagnostics);
 }
 
+
+// --- Live Syntax Error Checker (uses real `olitin check --stdin --json`) ---
+const syntaxTimers = new Map();
+const syntaxSeq = new Map();
+
+function runSyntaxCheck(document, syntaxCollection) {
+  if (!document || document.languageId !== "olitin") {
+    return;
+  }
+  const uriKey = document.uri.toString();
+  const nextSeq = (syntaxSeq.get(uriKey) || 0) + 1;
+  syntaxSeq.set(uriKey, nextSeq);
+
+  const filePath = document.uri && document.uri.fsPath ? document.uri.fsPath : "";
+  const exe = resolveOlitinCommand(filePath);
+  const checkArgs = ["check", "--stdin", "--json"];
+  if (filePath) {
+    checkArgs.push("--filename", path.basename(filePath));
+  }
+
+  let child;
+  try {
+    const isBat = exe.toLowerCase().endsWith(".bat") || exe.toLowerCase().endsWith(".cmd");
+    if (isBat && process.platform === "win32") {
+      child = cp.spawn("cmd.exe", ["/c", exe, ...checkArgs], {
+        windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+    } else {
+      child = cp.spawn(exe, checkArgs, {
+        windowsHide: true,
+        shell: exe === "olitin" && process.platform === "win32",
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+    }
+  } catch (_) {
+    return;
+  }
+
+  let stdout = "";
+  let settled = false;
+
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    if (syntaxSeq.get(uriKey) !== nextSeq) {
+      return;
+    }
+    try {
+      const trimmed = stdout.trim();
+      if (!trimmed) return;
+      const startJson = trimmed.indexOf("{");
+      if (startJson < 0) return;
+      const payload = JSON.parse(trimmed.slice(startJson));
+      const list = Array.isArray(payload.diagnostics) ? payload.diagnostics : [];
+      const vsDiags = list.map((d) => {
+        const lineIdx = Math.max(0, (d.line || 1) - 1);
+        const startCol = Math.max(0, (d.column || 1) - 1);
+        const endCol = Math.max(startCol + 1, (d.endColumn || (startCol + 2)) - 1);
+        const diag = new vscode.Diagnostic(
+          new vscode.Range(lineIdx, startCol, lineIdx, endCol),
+          d.message || "Syntax error",
+          vscode.DiagnosticSeverity.Error
+        );
+        diag.source = "Olitin";
+        return diag;
+      });
+      syntaxCollection.set(document.uri, vsDiags);
+    } catch (_) {}
+  };
+
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk.toString("utf8");
+  });
+  child.on("error", () => {
+    settled = true;
+  });
+  child.on("close", finish);
+
+  try {
+    child.stdin.write(document.getText(), "utf8");
+    child.stdin.end();
+  } catch (_) {
+    settled = true;
+  }
+}
+
+function scheduleSyntaxCheck(document, syntaxCollection, immediate) {
+  if (!document || document.languageId !== "olitin") {
+    return;
+  }
+  const uriKey = document.uri.toString();
+  const prev = syntaxTimers.get(uriKey);
+  if (prev) {
+    clearTimeout(prev);
+  }
+  if (immediate) {
+    runSyntaxCheck(document, syntaxCollection);
+    return;
+  }
+  const timer = setTimeout(() => {
+    syntaxTimers.delete(uriKey);
+    runSyntaxCheck(document, syntaxCollection);
+  }, 240);
+  syntaxTimers.set(uriKey, timer);
+}
+
 function activate(context) {
   setRunningState(false);
   applyCustomHighlightColors().catch(() => {});
 
   const depDiagnostics = vscode.languages.createDiagnosticCollection("olitin-deprecated");
+  const syntaxDiagnostics = vscode.languages.createDiagnosticCollection("olitin-syntax");
   for (const doc of vscode.workspace.textDocuments) {
     scanDeprecatedSymbols(doc, depDiagnostics);
+    scheduleSyntaxCheck(doc, syntaxDiagnostics, true);
   }
-  const docOpenListener = vscode.workspace.onDidOpenTextDocument((doc) => scanDeprecatedSymbols(doc, depDiagnostics));
-  const docChangeListener = vscode.workspace.onDidChangeTextDocument((e) => scanDeprecatedSymbols(e.document, depDiagnostics));
-  const docCloseListener = vscode.workspace.onDidCloseTextDocument((doc) => depDiagnostics.delete(doc.uri));
+  const docOpenListener = vscode.workspace.onDidOpenTextDocument((doc) => {
+    scanDeprecatedSymbols(doc, depDiagnostics);
+    scheduleSyntaxCheck(doc, syntaxDiagnostics, true);
+  });
+  const docChangeListener = vscode.workspace.onDidChangeTextDocument((e) => {
+    scanDeprecatedSymbols(e.document, depDiagnostics);
+    scheduleSyntaxCheck(e.document, syntaxDiagnostics, false);
+  });
+  const docSaveListener = vscode.workspace.onDidSaveTextDocument((doc) => {
+    scanDeprecatedSymbols(doc, depDiagnostics);
+    scheduleSyntaxCheck(doc, syntaxDiagnostics, true);
+  });
+  const docCloseListener = vscode.workspace.onDidCloseTextDocument((doc) => {
+    depDiagnostics.delete(doc.uri);
+    syntaxDiagnostics.delete(doc.uri);
+    const t = syntaxTimers.get(doc.uri.toString());
+    if (t) {
+      clearTimeout(t);
+      syntaxTimers.delete(doc.uri.toString());
+    }
+  });
 
   const cfgListener = vscode.workspace.onDidChangeConfiguration((e) => {
     if (e.affectsConfiguration("olitin.colors")) {
@@ -643,8 +781,10 @@ function activate(context) {
     customizeColorsCmd,
     resetColorsCmd,
     depDiagnostics,
+    syntaxDiagnostics,
     docOpenListener,
     docChangeListener,
+    docSaveListener,
     docCloseListener,
     completionProvider
   );

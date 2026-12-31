@@ -189,6 +189,10 @@ def lerp_value(start: Value, end: Value, alpha: float, string_mode: str = "morph
         return Value("float", val)
     if sk == "color" and ek == "color":
         return Value("color", start.data.lerp(end.data, alpha))
+    if sk == "vec3" and ek == "vec3":
+        return Value("vec3", start.data.lerp(end.data, alpha))
+    if sk == "vec2" and ek == "vec2":
+        return Value("vec2", start.data.lerp(end.data, alpha))
     if sk == "string" and ek == "string":
         return Value("string", lerp_string(start.data, end.data, alpha, mode=string_mode))
     return None
@@ -277,6 +281,12 @@ class GlideAnim:
                     if b is None:
                         continue
                     start_val = b.value
+                elif self.target.kind in ("object3d", "camera3d", "bone"):
+                    from olitin.libs.space3d import resolve_space3d_member
+                    rv = resolve_space3d_member(self.interp.stdlib, self.target, prop, self.node)
+                    if rv is None:
+                        continue
+                    start_val = rv
                 else:
                     continue
                 if start_val.kind == "bool":
@@ -311,6 +321,9 @@ class GlideAnim:
                         elif b.locked_type == "float" and cur_v.kind == "int":
                             cur_v = Value("float", float(cur_v.data))
                         b.value = cur_v
+                elif self.target.kind in ("object3d", "camera3d", "bone"):
+                    from olitin.libs.space3d import assign_space3d_member
+                    assign_space3d_member(self.interp, self.target, prop, "=", cur_v, self.node, self.node)
 
         self._fire_callback(self.on_update, [Value("float", raw_progress)])
 
@@ -624,7 +637,7 @@ def build_glide_module(interp) -> Value:
                 node.column,
                 interp.filename,
             )
-        if target.kind not in ("table", "instance"):
+        if target.kind not in ("table", "instance", "object3d", "camera3d", "bone"):
             raise OlitinError(
                 f"glide.create() target must be a table or class instance, got {target.kind}",
                 node.line,

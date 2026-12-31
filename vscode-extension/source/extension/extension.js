@@ -243,18 +243,88 @@ async function applyCustomHighlightColors() {
 
 
 // --- Live Olitin Diagnostics: @Deprecated/@Dep strikethrough, unused @SCES & misplaced @Tag warnings ---
+
+/**
+ * Replaces string literals ("...", '...', `...`), inline block comments (|>...<),
+ * and plain line comments (|... excluding |? and |!) with spaces of identical length
+ * so tag/keyword scanners never false-match text inside strings or comments while
+ * preserving exact column offsets.
+ */
+function maskStringsAndComments(line) {
+  const chars = line.split("");
+  const n = chars.length;
+  let i = 0;
+  while (i < n) {
+    const ch = chars[i];
+    // Plain strings and template strings
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const quote = ch;
+      chars[i] = " ";
+      i++;
+      while (i < n) {
+        if (chars[i] === "\\" && i + 1 < n) {
+          chars[i] = " ";
+          chars[i + 1] = " ";
+          i += 2;
+          continue;
+        }
+        const cur = chars[i];
+        chars[i] = " ";
+        i++;
+        if (cur === quote) {
+          break;
+        }
+      }
+      continue;
+    }
+    // Comments starting with `|` (keep `|?` and `|!` situational comments intact!)
+    if (ch === "|") {
+      const nxt = i + 1 < n ? chars[i + 1] : "";
+      if (nxt === "?" || nxt === "!") {
+        i += 2;
+        continue;
+      }
+      if (nxt === ">") {
+        // Inline block comment `|> ... <`
+        chars[i] = " ";
+        chars[i + 1] = " ";
+        i += 2;
+        while (i < n) {
+          const cur = chars[i];
+          chars[i] = " ";
+          i++;
+          if (cur === "<") {
+            break;
+          }
+        }
+        continue;
+      }
+      // Plain line comment `| ...` to end of line
+      while (i < n) {
+        chars[i] = " ";
+        i++;
+      }
+      break;
+    }
+    i++;
+  }
+  return chars.join("");
+}
+
 function scanDeprecatedSymbols(document, collection) {
   if (!document || document.languageId !== "olitin") {
     return;
   }
   const text = document.getText();
   const lines = text.split(/\r?\n/);
+  const maskedLines = lines.map(maskStringsAndComments);
   const deprecatedMap = new Map();
   const diagnostics = [];
 
-  const tagLineRe = /^\s*@[A-Za-z_][A-Za-z0-9_]*(?:\s*\(\s*(?:"[^"]*"|'[^']*')\s*\))?\s*$/;
-  const depTagRe = /@(?:Deprecated|Dep)\b(?:\s*\(\s*(?:"([^"]*)"|'([^']*)')\s*\))?/;
-  const scesTagRe = /@(?:SituationalCommentErrorState|SCES)\b(?:\s*\(\s*(?:"[^"]*"|'[^']*')\s*\))?/;
+  const tagLineRe = /^\s*@[A-Za-z_][A-Za-z0-9_]*(?:\s*\([^)]*\))?\s*$/;
+  const depTagRe = /@(?:Deprecated|Dep)\b(?:\s*\([^)]*\))?/;
+  const depReasonRe = /\(\s*(?:"([^"]*)"|'([^']*)')\s*\)/;
+  const scesTagRe = /@(?:SituationalCommentErrorState|SCES)\b(?:\s*\([^)]*\))?/;
   const classOnlyTagRe = /@(Override|Ovr|Static|Stat|Protected|Prot)\b/;
   const declRe = /^(?:\s*(?:local|global|l|g)\s+)?(?:(?:int|integer|float|string|str|bool|boolean|table|color|void|i|f|s|b|t|[A-Z][A-Za-z0-9_]*)\s+)?(?:function|fn|class|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)/;
   const classOpenRe = /^\s*(?:(?:local|global|l|g)\s+)?(?:class|struct)\s+[A-Za-z_]/;
@@ -267,10 +337,11 @@ function scanDeprecatedSymbols(document, collection) {
   const blockStack = [];
 
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
+    const rawLine = lines[i];
+    const line = maskedLines[i];
     const trimmed = line.trim();
 
-    if (trimmed === "" || (trimmed.startsWith("|") && !trimmed.startsWith("|?") && !trimmed.startsWith("|!"))) {
+    if (trimmed === "") {
       continue;
     }
 
@@ -286,6 +357,7 @@ function scanDeprecatedSymbols(document, collection) {
       blockStack.push("other");
     }
 
+    // 1. Misplaced class-only tags outside class/struct
     const coMatch = line.match(classOnlyTagRe);
     if (coMatch && typeBlockDepth === 0) {
       diagnostics.push(
@@ -297,8 +369,10 @@ function scanDeprecatedSymbols(document, collection) {
       );
     }
 
+    // 2. Unused @SituationalCommentErrorState / @SCES
     const scesMatch = line.match(scesTagRe);
     if (scesMatch) {
+      // If a previous @SCES was still pending and another @SCES appears without a situational comment, warn on the old one only if not stacked
       const afterSces = line.slice(scesMatch.index + scesMatch[0].length).trim();
       if (afterSces !== "") {
         if (!/\|[?!]/.test(afterSces)) {
@@ -328,9 +402,12 @@ function scanDeprecatedSymbols(document, collection) {
       }
     }
 
+    // 3. @Deprecated / @Dep declarations
     const depMatch = line.match(depTagRe);
     if (depMatch) {
-      pendingDeprecated = depMatch[1] || depMatch[2] || "";
+      const rawTagSlice = rawLine.slice(depMatch.index, depMatch.index + depMatch[0].length);
+      const reasonMatch = rawTagSlice.match(depReasonRe);
+      pendingDeprecated = reasonMatch ? (reasonMatch[1] || reasonMatch[2] || "") : "";
       const afterTag = line.slice(depMatch.index + depMatch[0].length);
       const sameDecl = afterTag.match(declRe);
       if (sameDecl) {
@@ -383,20 +460,14 @@ function scanDeprecatedSymbols(document, collection) {
   if (deprecatedMap.size > 0) {
     const names = Array.from(deprecatedMap.keys()).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
     const usageRe = new RegExp(`\\b(${names.join("|")})\\b`, "g");
-    for (let i = 0; i < lines.length; i++) {
-      const rawLine = lines[i];
-      const commentIdx = rawLine.search(/\|(?![?!>])/);
-      const codePart = commentIdx >= 0 ? rawLine.slice(0, commentIdx) : rawLine;
+    for (let i = 0; i < maskedLines.length; i++) {
+      const codePart = maskedLines[i];
       let m;
       usageRe.lastIndex = 0;
       while ((m = usageRe.exec(codePart)) !== null) {
         const name = m[1];
         const info = deprecatedMap.get(name);
         if (info.declLine === i) continue;
-        const before = codePart.slice(0, m.index);
-        const dq = (before.match(/"/g) || []).length;
-        const sq = (before.match(/'/g) || []).length;
-        if (dq % 2 === 1 || sq % 2 === 1) continue;
         const diag = new vscode.Diagnostic(
           new vscode.Range(i, m.index, i, m.index + name.length),
           info.reason ? `'${name}' is deprecated: ${info.reason}` : `'${name}' is deprecated.`,

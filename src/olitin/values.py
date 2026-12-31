@@ -525,7 +525,7 @@ def same_key(left: Value, right: Value) -> bool:
     if left.kind in (
         "table", "scope", "builtin", "function", "method", "static_method",
         "class", "instance", "struct", "enum", "enum_member",
-        "file", "iterator", "task", "super", "glide", "native_type", "mesh", "object3d", "camera3d", "scene3d", "texture", "skybox", "sound", "weld", "link", "bone",
+        "file", "iterator", "task", "super", "glide", "native_type", "mesh", "object3d", "camera3d", "scene3d", "texture", "skybox", "sound", "weld", "link", "bone", "mouse", "gui", "ui_element", "ui_modifier", "emitter2d", "emitter3d",
     ):
         return left.data is right.data
     if left.kind == "struct_instance":
@@ -559,7 +559,7 @@ def values_equal(left: Value, right: Value) -> bool:
     if left.kind in (
         "table", "scope", "builtin", "function", "method", "static_method",
         "class", "instance", "struct", "enum", "enum_member",
-        "file", "iterator", "task", "super", "glide", "native_type", "mesh", "object3d", "camera3d", "scene3d", "texture", "skybox", "sound", "weld", "link", "bone",
+        "file", "iterator", "task", "super", "glide", "native_type", "mesh", "object3d", "camera3d", "scene3d", "texture", "skybox", "sound", "weld", "link", "bone", "mouse", "gui", "ui_element", "ui_modifier", "emitter2d", "emitter3d",
     ):
         return left.data is right.data
     return left.data == right.data
@@ -745,6 +745,12 @@ def display(value: Value, seen: set[int] | None = None) -> str:
     if value.kind == "weld": return f"<Weld {value.data.part0.name} -> {value.data.part1.name}>"
     if value.kind == "link": return f"<Link {value.data.part_a.name} <-> {value.data.part_b.name}>"
     if value.kind == "bone": return f"<Bone {value.data.name}>"
+    if value.kind == "mouse": return f"<Mouse ({value.data.behavior})>"
+    if value.kind == "gui": return f"<GUI ({len(value.data.roots)} roots)>"
+    if value.kind == "ui_element": return f"<{value.data.kind} {value.data.name!r}>"
+    if value.kind == "ui_modifier": return f"<{type(value.data).__name__}>"
+    if value.kind == "emitter2d": return f"<ParticleEmitter2D ({value.data.particle_count} active)>"
+    if value.kind == "emitter3d": return f"<ParticleEmitter3D ({value.data.particle_count} active)>"
     if value.kind == "native_type":
         return f"<type {value.data.name}>"
     if value.kind == "pyobject":

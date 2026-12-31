@@ -1,0 +1,56 @@
+| Olitin ile Gunluk Satis Toplami
+| Birden fazla listedeki sayilari toplar ve ara toplam gosterir.
+
+function listeToplami(sayilar)
+    local variable toplam = 0
+
+    for sayi in sayilar do
+        toplam += sayi
+    end
+
+    return toplam
+end
+
+function satislariYazdir(baslik, satislar)
+    print("")
+    print("== " .. baslik .. " ==")
+
+    local variable araToplam = 0
+    local variable sira = 0
+
+    for satis in satislar do
+        sira += 1
+        araToplam += satis
+        print(sira, ". satis: ", satis, " TL | ara toplam: ", araToplam, " TL")
+    end
+
+    print(baslik, " toplami: ", araToplam, " TL")
+    return araToplam
+end
+
+variable sabahSatislari = {120, 85, 210, 45}
+variable ogleSatislari = {300, 125, 90}
+variable aksamSatislari = {175, 250, 60, 40}
+
+print("OLITIN GUNLUK TOPLAMA RAPORU")
+print("----------------------------")
+
+variable sabahToplami = satislariYazdir("Sabah", sabahSatislari)
+variable ogleToplami = satislariYazdir("Ogle", ogleSatislari)
+variable aksamToplami = satislariYazdir("Aksam", aksamSatislari)
+
+variable gunlukToplam = sabahToplami + ogleToplami + aksamToplami
+
+print("")
+print("----------------------------")
+print("Sabah toplami: ", sabahToplami, " TL")
+print("Ogle toplami:  ", ogleToplami, " TL")
+print("Aksam toplami: ", aksamToplami, " TL")
+print("GUNLUK TOPLAM: ", gunlukToplam, " TL")
+
+variable ornekA = 128
+variable ornekB = 347
+variable ornekSonuc = ornekA + ornekB
+
+print("")
+print("Ek toplama: ", ornekA, " + ", ornekB, " = ", ornekSonuc)

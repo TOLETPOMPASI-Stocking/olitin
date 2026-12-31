@@ -1,0 +1,162 @@
+| Olitin v0.5.6 Showcase: MouseBehavior, closeKeybind, Roblox-style GUI + Layouts + Modifiers + BillboardGui, ParticleEmitter2D/3D, Metal + materialAffectsMass, AnimatedTexture, Frustum Culling & Fog!
+
+import space3d
+import glide
+from space3d import (
+    Vec2, Vec3, Mesh, Material, MouseBehavior, Texture,
+    UICorner, UIStroke, UIShadow, UIPadding, UIGradient, UIListLayout,
+    TextButton, TextLabel, ParticleEmitter2D, ParticleEmitter3D
+)
+
+richPrint("<b><font color=\"#00FFAA\">=== OLITIN v0.5.6 ENGINE DEMO ===</font></b>")
+
+variable scene = space3d.Scene(960, 600, "Olitin v0.5.6 — GUI, Mouse, Particles & Metal")
+scene.closeKeybind = "Alt+F4"
+scene.floorY = -2.2
+scene.fogEnabled = true
+scene.fogColor = color.navy
+scene.fogStart = 18.0
+scene.fogEnd = 45.0
+scene.setSkybox({ top = color.navy, bottom = color.cyan })
+
+variable zemin = scene.add(Mesh.plane(24.0, 24.0), {
+    position = Vec3(0, -2.2, 8),
+    color = color.darkgray,
+    material = Material.Straight,
+    anchored = true
+})
+
+variable metalKup = scene.add(Mesh.cube(2.0), {
+    position = Vec3(0, 0.5, 7.5),
+    color = color.silver,
+    material = Material.Metal,
+    materialAffectsMass = true,
+    mass = 10.0,
+    unfocusOnHide = true,
+    anchored = true
+})
+print("Metal kutle (10 * 3.5):", metalKup.effectiveMass)
+
+variable isik = scene.add(Mesh.sphere(0.4), {
+    position = Vec3(-2.8, 2.2, 6.2),
+    color = color.gold,
+    material = Material.Shiny,
+    anchored = true
+})
+
+variable p3d = ParticleEmitter3D({
+    meshes = { Mesh.cube(1.0), Mesh.pyramid(1.0) },
+    material = Material.Neon,
+    rate = 6,
+    lifetime = 1.6,
+    speed = 2.2,
+    spread = 45,
+    sizeStart = 0.25,
+    sizeEnd = 0.04,
+    colorStart = color.cyan,
+    colorEnd = color.magenta,
+    maxParticles = 40
+})
+metalKup.add(p3d)
+
+variable tag = scene.gui.addBillboard({
+    adornee = metalKup,
+    studsOffset = Vec3(0, 1.8, 0),
+    size = Vec2(160, 30)
+})
+tag.add(TextLabel({ text = "Metal Kup [Tikla!]", fontSize = 15, textColor = color.gold, bold = true }))
+
+variable hud = scene.gui.addFrame({
+    position = Vec2(16, 16),
+    size = Vec2(250, 175),
+    transparency = 0.15
+})
+hud.add(UICorner(10))
+hud.add(UIStroke({ color = color.cyan, thickness = 2 }))
+hud.add(UIShadow({ offset = Vec2(5, 5), transparency = 0.45 }))
+hud.add(UIGradient({ colorA = color.navy, colorB = color.purple, rotation = 90 }))
+hud.add(UIPadding(12))
+hud.add(UIListLayout({ direction = "vertical", padding = 8 }))
+
+variable fpsLbl = hud.add(TextLabel({ size = Vec2(226, 24), text = "FPS: 60 | TAB: Fare Kilidi", fontSize = 14, align = "left" }))
+
+variable hpBar = scene.gui.addProgressBar({
+    position = Vec2(16, -24),
+    anchor = "bottom-left",
+    size = Vec2(240, 26),
+    value = 100,
+    maxValue = 100,
+    fillColor = color.lime,
+    showText = true,
+    cornerRadius = 6
+})
+
+variable patlatBtn = hud.add(TextButton({
+    size = Vec2(226, 36),
+    text = "3D Partikul Patlat!",
+    color = color.cyan,
+    textColor = color.black,
+    bold = true,
+    cornerRadius = 6,
+    onClick = () => do
+        p3d.emit(15)
+        glide.create(hpBar, { duration = 0.35, direction = glide.Direction.Out }, {
+            value = math.max(10, hpBar.value - 15)
+        }).play()
+    end
+}))
+
+variable uiSpin3d = ParticleEmitter3D({
+    meshes = { Mesh.pyramid(1.0) },
+    material = Material.Neon,
+    rate = 0,
+    lifetime = 1.0,
+    speed = 3.0,
+    direction = Vec2(0, -1),
+    spread = 35,
+    sizeStart = 0.6,
+    sizeEnd = 0.1,
+    colorStart = color.gold,
+    colorEnd = color.cyan
+})
+patlatBtn.add(uiSpin3d)
+
+variable kilitBtn = hud.add(TextButton({
+    size = Vec2(226, 34),
+    text = "Fare Kilidi: Serbest (TAB)",
+    color = color.gray,
+    cornerRadius = 6,
+    onClick = () => do
+        uiSpin3d.emit(8)
+        local bool variable lock = scene.mouse.behavior != MouseBehavior.LockCenter
+        scene.mouse.behavior = lock and MouseBehavior.LockCenter or MouseBehavior.Default
+        kilitBtn.text = lock and "Fare Kilidi: LockCenter" or "Fare Kilidi: Serbest (TAB)"
+    end
+}))
+
+scene.camera.position = Vec3(0, 1.2, 0.5)
+scene.camera.lookAt(metalKup)
+
+scene.run((dt) => do
+    metalKup.rotation = metalKup.rotation + Vec3(15 * dt, 45 * dt, 0)
+    fpsLbl.text = `FPS: {math.round(scene.fps)} | Gorunen: {len(scene.camera.getVisibleObjects())}`
+
+    if scene.wasKeyPressed("TAB") then
+        local bool variable lock = scene.mouse.behavior != MouseBehavior.LockCenter
+        scene.mouse.behavior = lock and MouseBehavior.LockCenter or MouseBehavior.Default
+        kilitBtn.text = lock and "Fare Kilidi: LockCenter" or "Fare Kilidi: Serbest (TAB)"
+    end
+
+    if scene.mouse.behavior == MouseBehavior.LockCenter then
+        local Vec2 variable d = scene.mouse.delta
+        local Vec3 variable r = scene.camera.rotation
+        scene.camera.rotation = Vec3(math.clamp(r.x + d.y * 0.15, -80, 80), r.y + d.x * 0.15, 0)
+    end
+
+    if scene.mouse.wasPressed("left") and not scene.mouse.isOverUI then
+        local variable hit = scene.mouse.raycast()
+        if hit.hit then
+            hit.object.color = color.gold -?- color.cyan -?- color.magenta -?- color.lime
+        end
+    end
+end)

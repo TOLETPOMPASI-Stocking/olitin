@@ -1118,7 +1118,7 @@ class Interpreter:
         if locked_type not in ("int", "float", "string", "bool", "table", "color"):
             type_b = self.scope.resolve_binding(locked_type)
             type_val = type_b.value if type_b is not None else self.builtins.get(locked_type)
-            _BK = {"Glide":"glide","Task":"task","Vec3":"vec3","Vec2":"vec2","Mesh":"mesh","Object3D":"object3d","Camera":"camera3d","Scene":"scene3d","Texture":"texture","Skybox":"skybox","Sound":"sound","Weld":"weld","Link":"link","Bone":"bone"}
+            _BK = {"Glide":"glide","Task":"task","Vec3":"vec3","Vec2":"vec2","Mesh":"mesh","Object3D":"object3d","Camera":"camera3d","Scene":"scene3d","Texture":"texture","Skybox":"skybox","Sound":"sound","Weld":"weld","Link":"link","Bone":"bone","Mouse":"mouse","GUI":"gui","UIElement":"ui_element","ParticleEmitter2D":"emitter2d","ParticleEmitter3D":"emitter3d"}
             if type_val is None:
                 if locked_type in _BK:
                     if value.kind == _BK[locked_type]: return value
@@ -1420,7 +1420,7 @@ class Interpreter:
                 except Exception as err:
                     raise OlitinError(f"Python attribute assignment failed: {err}", target.line, target.column, self.filename)
                 return
-            if container.kind in ("object3d","camera3d","scene3d","sound","weld","link","bone"):
+            if container.kind in ("object3d","camera3d","scene3d","sound","weld","link","bone","mouse","texture","ui_element","ui_modifier","emitter2d","emitter3d"):
                 from olitin.libs.space3d import assign_space3d_member
                 if assign_space3d_member(self, container, target.member, op, rhs, stmt, target): return
             if container.kind == "table":

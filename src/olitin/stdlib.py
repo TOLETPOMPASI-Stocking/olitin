@@ -325,7 +325,7 @@ class StdLib:
             return Value("string", v.data.struct.name)
         if v.kind == "enum_member":
             return Value("string", v.data.enum.name)
-        _S3D = {"glide":"Glide","vec3":"Vec3","vec2":"Vec2","mesh":"Mesh","object3d":"Object3D","camera3d":"Camera","scene3d":"Scene","texture":"Texture","skybox":"Skybox","sound":"Sound","weld":"Weld","link":"Link","bone":"Bone"}
+        _S3D = {"glide":"Glide","vec3":"Vec3","vec2":"Vec2","mesh":"Mesh","object3d":"Object3D","camera3d":"Camera","scene3d":"Scene","texture":"Texture","skybox":"Skybox","sound":"Sound","weld":"Weld","link":"Link","bone":"Bone","mouse":"Mouse","gui":"GUI","ui_element":"UIElement","ui_modifier":"UIModifier","emitter2d":"ParticleEmitter2D","emitter3d":"ParticleEmitter3D"}
         if v.kind in _S3D: return Value("string", _S3D[v.kind])
         return Value("string", v.kind)
 
@@ -1333,7 +1333,7 @@ class StdLib:
                 return Value("string", target.data.struct.name)
             if target.kind == "enum_member":
                 return Value("string", target.data.enum.name)
-            _S3D = {"glide":"Glide","vec3":"Vec3","vec2":"Vec2","mesh":"Mesh","object3d":"Object3D","camera3d":"Camera","scene3d":"Scene","texture":"Texture","skybox":"Skybox","sound":"Sound","weld":"Weld","link":"Link","bone":"Bone"}
+            _S3D = {"glide":"Glide","vec3":"Vec3","vec2":"Vec2","mesh":"Mesh","object3d":"Object3D","camera3d":"Camera","scene3d":"Scene","texture":"Texture","skybox":"Skybox","sound":"Sound","weld":"Weld","link":"Link","bone":"Bone","mouse":"Mouse","gui":"GUI","ui_element":"UIElement","ui_modifier":"UIModifier","emitter2d":"ParticleEmitter2D","emitter3d":"ParticleEmitter3D"}
             if target.kind in _S3D: return Value("string", _S3D[target.kind])
             return Value("string", target.kind)
         if prop == "len":
@@ -1526,7 +1526,7 @@ class StdLib:
                 return self.eval_auto_prop(target, member, node)
             raise self._err(f"Glide has no property or method '.{member}'", node)
 
-        if target.kind in ("vec3","vec2","mesh","object3d","camera3d","scene3d","texture","skybox","sound","weld","link","bone"):
+        if target.kind in ("vec3","vec2","mesh","object3d","camera3d","scene3d","texture","skybox","sound","weld","link","bone","mouse","gui","ui_element","ui_modifier","emitter2d","emitter3d"):
             from olitin.libs.space3d import resolve_space3d_member
             found = resolve_space3d_member(self, target, member, node)
             if found is not None: return found

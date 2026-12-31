@@ -566,14 +566,26 @@ class Parser:
                 raise self._error("expected 'import' or 'pyimport'", self._peek())
 
             names: list[tuple[str, str | None]] = []
+            grouped = self._match(TokenKind.LPAREN)
+            if grouped:
+                self._skip_newlines()
             while True:
+                if grouped and self._check(TokenKind.RPAREN):
+                    break
                 nm_tok = self._expect_ident_or_type("a symbol name")
                 alias = None
                 if self._match(TokenKind.AS):
                     alias = str(self._expect_ident_or_type("an alias").value)
                 names.append((str(nm_tok.value), alias))
+                if grouped:
+                    self._skip_newlines()
                 if not self._match(TokenKind.COMMA):
                     break
+                if grouped:
+                    self._skip_newlines()
+            if grouped:
+                self._skip_newlines()
+                self._expect(TokenKind.RPAREN, "')'")
             if is_py:
                 return PyImportStmt(start.line, start.column, module, None, names, visibility, tags=tags, tag_args=tag_args)
             return ImportStmt(start.line, start.column, module, None, names, visibility, tags=tags, tag_args=tag_args)

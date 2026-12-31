@@ -1,4 +1,4 @@
-/* Olitin Language Support Plugin for Acode (Android) - v0.5.5
+/* Olitin Language Support Plugin for Acode (Android) - v0.5.6
  * Supports both Ace Editor (classic Acode) and CodeMirror (modern Acode).
  */
 (function () {
@@ -14,7 +14,7 @@
 
   const TYPE_KEYWORDS =
     "int|integer|float|string|str|bool|boolean|table|color|" +
-    "Vec3|Vec2|Glide|Mesh|Scene|Object3D|Camera|Material|Texture|Skybox|Sound|Weld|Link|Bone";
+    "Vec3|Vec2|Glide|Mesh|Scene|Object3D|Camera|Material|MouseBehavior|Texture|Skybox|Sound|Weld|Link|Bone|Frame|TextLabel|TextButton|ImageLabel|ImageButton|ProgressBar|TextBox|ScrollingFrame|BillboardGui|UIListLayout|UIGridLayout|UICorner|UIStroke|UIShadow|UIPadding|UIGradient|UIScale|UIAspectRatioConstraint|ParticleEmitter2D|ParticleEmitter3D";
 
   const BUILTIN_FUNCTIONS =
     "print|input|richPrint|richInput|richFormat|wait|type|isinstance|" +

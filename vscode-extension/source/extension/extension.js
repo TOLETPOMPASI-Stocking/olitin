@@ -88,10 +88,11 @@ const MEMBER_MAP = {
   Color3: ["new", "fromRGB", "fromHSV", "fromHSL", "fromHex"],
   io: ["read", "write", "open"],
   glide: ["create", "value", "eval", "lerp", "Style", "Direction", "Glide"],
-  space3d: ["Scene", "Mesh", "Vec3", "Vec2", "Material", "Texture", "Skybox", "Sound", "playSound", "weld", "link", "Object3D", "Camera", "Weld", "Link", "Bone", "backend"],
+  space3d: ["Scene", "Mesh", "Vec3", "Vec2", "Material", "MouseBehavior", "Texture", "Skybox", "Sound", "playSound", "weld", "link", "Object3D", "Camera", "Weld", "Link", "Bone", "Frame", "TextLabel", "TextButton", "ImageLabel", "ImageButton", "ProgressBar", "TextBox", "ScrollingFrame", "BillboardGui", "UIListLayout", "UIGridLayout", "UICorner", "UIStroke", "UIShadow", "UIPadding", "UIGradient", "UIScale", "UIAspectRatioConstraint", "ParticleEmitter2D", "ParticleEmitter3D", "backend"],
+  MouseBehavior: ["Default", "LockCenter", "LockCurrent"],
   Mesh: ["cube", "box", "pyramid", "sphere", "plane", "cylinder", "load", "loadOBJ", "loadFBX", "loadGLTF", "loadSTL", "loadPLY"],
-  Material: ["None", "Smooth", "Neon", "Shiny", "Straight", "Glass"],
-  Texture: ["load", "solid", "checker"],
+  Material: ["None", "Smooth", "Neon", "Shiny", "Straight", "Glass", "Metal"],
+  Texture: ["load", "solid", "checker", "animated"],
   task: [
     "wait", "spawn", "delay", "runFile", "cancel", "wake", "cancelAll",
     "isCancelled", "isRunning", "isDone", "join", "current", "register", "get"

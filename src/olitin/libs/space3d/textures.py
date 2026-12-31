@@ -219,3 +219,138 @@ class Skybox:
         t = max(0.0, min(1.0, (dy + 1.0) * 0.5))
         c = self.bottom_color.lerp(self.top_color, t)
         return (c.r255, c.g255, c.b255)
+
+
+class AnimatedTexture(Texture):
+    """Unity-style sprite-sheet animated texture (horizontal default, vertical, or 2D grid)."""
+
+    def __init__(
+        self,
+        sheet: Texture,
+        *,
+        frame_width: int = 0,
+        frame_height: int = 0,
+        frames: int = 0,
+        fps: float = 8.0,
+        direction: str = "horizontal",
+        loop: bool = True,
+        playing: bool = True,
+        cols: int = 0,
+        rows: int = 0,
+    ):
+        self.sheet = sheet
+        self.direction = "vertical" if str(direction).lower() == "vertical" else "horizontal"
+        self.fps = max(0.01, float(fps))
+        self.loop = bool(loop)
+        self.is_playing = bool(playing)
+        self._elapsed = 0.0
+
+        # Resolve frame grid dimensions automatically when omitted
+        if cols > 0 or rows > 0:
+            c = max(1, int(cols)) if cols > 0 else 1
+            r = max(1, int(rows)) if rows > 0 else 1
+            fw = max(1, sheet.width // c)
+            fh = max(1, sheet.height // r)
+        elif frame_width > 0 or frame_height > 0:
+            fw = max(1, int(frame_width)) if frame_width > 0 else sheet.width
+            fh = max(1, int(frame_height)) if frame_height > 0 else sheet.height
+            c = max(1, sheet.width // fw)
+            r = max(1, sheet.height // fh)
+        elif frames > 0:
+            if self.direction == "vertical":
+                c, r = 1, max(1, int(frames))
+            else:
+                c, r = max(1, int(frames)), 1
+            fw = max(1, sheet.width // c)
+            fh = max(1, sheet.height // r)
+        else:
+            # Auto square tile heuristic (e.g. 64x16 -> 4 horizontal 16x16; 16x64 -> 4 vertical 16x16)
+            if self.direction == "vertical":
+                fw = sheet.width
+                fh = min(sheet.width, sheet.height)
+                c = 1
+                r = max(1, sheet.height // max(1, fh))
+            else:
+                fh = sheet.height
+                fw = min(sheet.width, sheet.height)
+                r = 1
+                c = max(1, sheet.width // max(1, fw))
+
+        self.cols = c
+        self.rows = r
+        self.frame_width = fw
+        self.frame_height = fh
+        max_cells = c * r
+        self.frame_count = max(1, min(max_cells, int(frames))) if frames > 0 else max(1, max_cells)
+        self._frame_index = 0
+        self._frame_pixels: list[bytes] = self._slice_frames()
+        self._gl_version = 0
+
+        super().__init__(
+            width=self.frame_width,
+            height=self.frame_height,
+            pixels=self._frame_pixels[0],
+            path=sheet.path,
+        )
+
+    def _slice_frames(self) -> list[bytes]:
+        out: list[bytes] = []
+        sw = self.sheet.width
+        sp = self.sheet.pixels
+        fw, fh = self.frame_width, self.frame_height
+        for idx in range(self.frame_count):
+            if self.direction == "vertical":
+                col = idx // self.rows
+                row = idx % self.rows
+            else:
+                col = idx % self.cols
+                row = idx // self.cols
+            x0 = col * fw
+            y0 = row * fh
+            buf = bytearray(fw * fh * 4)
+            for y in range(fh):
+                src_off = ((y0 + y) * sw + x0) * 4
+                dst_off = y * fw * 4
+                buf[dst_off : dst_off + fw * 4] = sp[src_off : src_off + fw * 4]
+            out.append(bytes(buf))
+        return out
+
+    @property
+    def frame(self) -> int:
+        return self._frame_index
+
+    @frame.setter
+    def frame(self, idx: int) -> None:
+        i = int(idx) % self.frame_count
+        if i != self._frame_index:
+            self._frame_index = i
+            self.pixels = self._frame_pixels[i]
+            self._gl_version += 1
+
+    def play(self) -> None:
+        self.is_playing = True
+
+    def pause(self) -> None:
+        self.is_playing = False
+
+    def stop(self) -> None:
+        self.is_playing = False
+        self._elapsed = 0.0
+        self.frame = 0
+
+    def update(self, dt: float) -> None:
+        if not self.is_playing or self.frame_count <= 1 or dt <= 0.0:
+            return
+        self._elapsed += float(dt)
+        step = 1.0 / self.fps
+        if self._elapsed >= step:
+            adv = int(self._elapsed // step)
+            self._elapsed -= adv * step
+            nxt = self._frame_index + adv
+            if nxt >= self.frame_count:
+                if self.loop:
+                    nxt = nxt % self.frame_count
+                else:
+                    nxt = self.frame_count - 1
+                    self.is_playing = False
+            self.frame = nxt

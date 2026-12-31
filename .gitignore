@@ -10,6 +10,11 @@ __pycache__/
 *.pyc
 *.pyo
 
+# Compiled Olitin Studio (GTK4 Linux IDE) build artifacts
+olitin-studio/build/
+olitin-studio/olitin-studio
+olitin-studio/olitin_studio
+
 # Local test / benchmark / editor folders
 race/
 OtherFiles/

@@ -281,7 +281,7 @@ class GlideAnim:
                     if b is None:
                         continue
                     start_val = b.value
-                elif self.target.kind in ("object3d", "camera3d", "bone"):
+                elif self.target.kind in ("object3d", "camera3d", "bone", "ui_element", "ui_modifier", "emitter2d", "emitter3d"):
                     from olitin.libs.space3d import resolve_space3d_member
                     rv = resolve_space3d_member(self.interp.stdlib, self.target, prop, self.node)
                     if rv is None:
@@ -321,7 +321,7 @@ class GlideAnim:
                         elif b.locked_type == "float" and cur_v.kind == "int":
                             cur_v = Value("float", float(cur_v.data))
                         b.value = cur_v
-                elif self.target.kind in ("object3d", "camera3d", "bone"):
+                elif self.target.kind in ("object3d", "camera3d", "bone", "ui_element", "ui_modifier", "emitter2d", "emitter3d"):
                     from olitin.libs.space3d import assign_space3d_member
                     assign_space3d_member(self.interp, self.target, prop, "=", cur_v, self.node, self.node)
 
@@ -637,7 +637,7 @@ def build_glide_module(interp) -> Value:
                 node.column,
                 interp.filename,
             )
-        if target.kind not in ("table", "instance", "object3d", "camera3d", "bone"):
+        if target.kind not in ("table", "instance", "object3d", "camera3d", "bone", "ui_element", "ui_modifier", "emitter2d", "emitter3d"):
             raise OlitinError(
                 f"glide.create() target must be a table or class instance, got {target.kind}",
                 node.line,

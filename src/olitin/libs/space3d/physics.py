@@ -1,23 +1,36 @@
-"""3D Scene objects, Roblox-style Materials, Physics (gravity, gravityScale, anchored, mass, massless), Welds & Mutual Links."""
+"""3D Scene objects, Roblox-style Materials (incl. Metal + materialAffectsMass), Physics, Frustum Culling, Collisions, Welds & Mutual Links."""
+
+import math
 
 from olitin.libs.space3d.math3d import (
     Vec2, Vec3, basis_vectors, euler_to_matrix, inverse_rotate_vec3,
-    look_at_rotation, mat_mul_mat, mat_mul_vec3, matrix_to_euler,
+    look_at_rotation, mat_mul_mat, mat_mul_vec3, mat_transpose_mul_vec3, matrix_to_euler,
 )
 from olitin.libs.space3d.models import Mesh, Skeleton
-from olitin.libs.space3d.textures import Texture
+from olitin.libs.space3d.textures import AnimatedTexture, Texture
 from olitin.values import Color
 
-VALID_MATERIALS = ("None", "Smooth", "Neon", "Shiny", "Straight", "Glass")
+VALID_MATERIALS = ("None", "Smooth", "Neon", "Shiny", "Straight", "Glass", "Metal")
+
+MATERIAL_DENSITIES = {
+    "None": 1.0,
+    "Smooth": 1.0,
+    "Straight": 0.9,
+    "Neon": 0.6,
+    "Shiny": 0.7,
+    "Glass": 1.6,
+    "Metal": 3.5,
+}
 
 
 class Camera3D:
-    def __init__(self, position: Vec3 | None = None, rotation: Vec3 | None = None, fov: float = 65.0, near: float = 0.1, far: float = 500.0):
+    def __init__(self, position: Vec3 | None = None, rotation: Vec3 | None = None, fov: float = 65.0, near: float = 0.1, far: float = 500.0, scene=None):
         self.position = position or Vec3(0.0, 2.0, -6.0)
         self.rotation = rotation or Vec3(0.0, 0.0, 0.0)
         self.fov = float(fov)
         self.near = max(0.01, float(near))
         self.far = max(self.near + 1.0, float(far))
+        self.scene = scene
 
     @property
     def right_vector(self) -> Vec3: return basis_vectors(self.rotation)[0]
@@ -28,6 +41,32 @@ class Camera3D:
 
     def look_at(self, target: Vec3) -> None:
         self.rotation = look_at_rotation(self.position, target)
+
+    def is_visible(self, obj: "Object3D", max_distance: float | None = None) -> bool:
+        """Check whether an Object3D's bounding sphere intersects the camera view frustum."""
+        if not obj.visible:
+            return False
+        limit = self.far if max_distance is None else min(self.far, float(max_distance))
+        bmin, bmax = obj.world_aabb()
+        radius = (bmax - bmin).length * 0.5
+        cam_m = euler_to_matrix(self.rotation)
+        cv = mat_transpose_mul_vec3(cam_m, obj.position - self.position)
+        if cv.z + radius < self.near or cv.z - radius > limit:
+            return False
+        aspect = (self.scene.width / max(1.0, float(self.scene.height))) if self.scene is not None else (4.0 / 3.0)
+        tan_v = math.tan(math.radians(self.fov) * 0.5)
+        tan_h = tan_v * aspect
+        z_eff = max(self.near, cv.z)
+        if abs(cv.y) - radius > z_eff * tan_v:
+            return False
+        if abs(cv.x) - radius > z_eff * tan_h:
+            return False
+        return True
+
+    def get_visible_objects(self, max_distance: float | None = None) -> list["Object3D"]:
+        if self.scene is None:
+            return []
+        return [o for o in self.scene.objects if self.is_visible(o, max_distance=max_distance)]
 
 
 class Weld:
@@ -60,7 +99,7 @@ class Weld:
 
 
 class MutualLink:
-    """Peer-to-peer rigid link where BOTH parts are equal primary parts (moving either moves the other!)."""
+    """Peer-to-peer rigid link where BOTH parts are equal primary parts."""
 
     def __init__(self, part_a: "Object3D", part_b: "Object3D", *, scene=None):
         self.part_a, self.part_b, self.scene, self.enabled = part_a, part_b, scene, True
@@ -121,11 +160,14 @@ class Object3D:
         anchored: bool = True,
         mass: float = 1.0,
         massless: bool = False,
+        material_affects_mass: bool | None = None,
         gravity_scale: float = 1.0,
         can_collide: bool = True,
         restitution: float = 0.25,
         friction: float = 0.35,
         visible: bool = True,
+        render: bool = True,
+        unfocus_on_hide: bool = False,
         scene=None,
     ):
         self.mesh = mesh
@@ -146,6 +188,7 @@ class Object3D:
         self.anchored = bool(anchored)
         self.mass = max(1e-4, float(mass))
         self.massless = bool(massless)
+        self.material_affects_mass: bool | None = None if material_affects_mass is None else bool(material_affects_mass)
         self.gravity_scale = float(gravity_scale)
         self.can_collide = bool(can_collide)
         self.restitution = max(0.0, min(1.0, float(restitution)))
@@ -154,8 +197,11 @@ class Object3D:
         self.angular_velocity = Vec3(0.0, 0.0, 0.0)
         self._force_accum = Vec3(0.0, 0.0, 0.0)
         self.visible = bool(visible)
+        self.render = bool(render)
+        self.unfocus_on_hide = bool(unfocus_on_hide)
         self.scene = scene
         self._links: list[MutualLink] = []
+        self.emitters: list[object] = []
         self.skeleton: Skeleton | None = mesh.skeleton.clone() if mesh.skeleton is not None else None
         self._active_clip: str | None = None
         self._anim_time = 0.0
@@ -163,6 +209,14 @@ class Object3D:
         self._anim_speed = 1.0
         self._anim_playing = False
         self._deformed_verts: list[Vec3] | None = None
+
+    @property
+    def focus(self) -> bool:
+        return self.render
+
+    @focus.setter
+    def focus(self, val: bool) -> None:
+        self.render = bool(val)
 
     @property
     def material(self) -> str: return self._material
@@ -175,6 +229,8 @@ class Object3D:
         self._material = mat
         if mat == "Straight":
             self.reflectance = 0.0
+        elif mat == "Metal":
+            self.reflectance = 0.75 if explicit_reflectance is None else max(0.0, min(1.0, float(explicit_reflectance)))
         elif mat == "Glass":
             self.reflectance = 0.45 if explicit_reflectance is None else max(0.0, min(1.0, float(explicit_reflectance)))
             if explicit_transparency is None and self.transparency == 0.0:
@@ -189,9 +245,18 @@ class Object3D:
     @property
     def effective_reflectance(self) -> float:
         return 0.0 if self._material == "Straight" else max(0.0, min(1.0, self.reflectance))
+
     @property
     def effective_mass(self) -> float:
-        return 0.0 if self.massless else self.mass
+        if self.massless:
+            return 0.0
+        use_mat = self.material_affects_mass if self.material_affects_mass is not None else (
+            bool(self.scene.material_affects_mass) if self.scene is not None else False
+        )
+        if use_mat:
+            return self.mass * MATERIAL_DENSITIES.get(self._material, 1.0)
+        return self.mass
+
     @property
     def position(self) -> Vec3: return self._position
     @position.setter
@@ -240,6 +305,26 @@ class Object3D:
             max(abs(bmin.z), abs(bmax.z)) * abs(self.scale.z),
         )
         return self._position - ext, self._position + ext
+
+    def intersects(self, other: "Object3D") -> bool:
+        if not self.can_collide or not other.can_collide:
+            return False
+        a_min, a_max = self.world_aabb()
+        b_min, b_max = other.world_aabb()
+        return (
+            a_min.x <= b_max.x and a_max.x >= b_min.x
+            and a_min.y <= b_max.y and a_max.y >= b_min.y
+            and a_min.z <= b_max.z and a_max.z >= b_min.z
+        )
+
+    def add_emitter(self, emitter) -> object:
+        emitter.attach_parent(self)
+        emitter.scene = self.scene
+        if emitter not in self.emitters:
+            self.emitters.append(emitter)
+        if self.scene is not None and emitter not in self.scene.emitters:
+            self.scene.emitters.append(emitter)
+        return emitter
 
     def play_animation(self, clip_name: str | None = None, *, loop: bool = True, speed: float = 1.0) -> None:
         if self.skeleton is None or not self.skeleton.clips:
@@ -295,9 +380,15 @@ def step_scene_physics(scene, dt: float) -> None:
     dt = max(0.0, min(0.05, float(dt)))
     if dt <= 0.0:
         return
+
+    # 1. Advance skeletal animations & animated textures on objects, GUI, and emitters
     for obj in scene.objects:
         obj.update_animation(dt)
+        if isinstance(obj.texture, AnimatedTexture):
+            obj.texture.update(dt)
+    scene.gui.update_textures(dt)
 
+    # 2. Physics integration (welded children skipped, mutual links grouped)
     welded_children = {id(w.part1) for w in scene.welds if w.enabled}
     visited: set[int] = set()
     components: list[list[Object3D]] = []
@@ -381,6 +472,18 @@ def step_scene_physics(scene, dt: float) -> None:
             if w.enabled:
                 w.apply()
 
+    # 3. Auto-cull objects with `unfocusOnHide = true`
+    cam = scene.camera
+    for obj in scene.objects:
+        if obj.unfocus_on_hide:
+            obj.render = cam.is_visible(obj)
+
+    # 4. Update GUI layout & particles
+    scene.gui.update_layout()
+    for em in scene.emitters:
+        em.update(dt)
+
+    # 5. Update spatial sounds
     for snd in scene.sounds:
         if snd.is_playing:
             snd.update_spatial()

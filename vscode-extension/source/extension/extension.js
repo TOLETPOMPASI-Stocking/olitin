@@ -1,6 +1,7 @@
 const vscode = require("vscode");
 const path = require("path");
 const fs = require("fs");
+const os = require("os");
 const cp = require("child_process");
 
 const KEYWORDS = [
@@ -155,6 +156,7 @@ function resolveOlitinCommand(filePath) {
   if (configured && configured !== "olitin") {
     return configured;
   }
+  const isWin = process.platform === "win32";
   const folders = vscode.workspace.workspaceFolders || [];
   const searchRoots = folders.map((f) => f.uri.fsPath);
   if (filePath) {
@@ -167,15 +169,37 @@ function resolveOlitinCommand(filePath) {
     }
   }
   for (const root of searchRoots) {
-    for (const candidate of [
-      path.join(root, "olitin.exe"),
-      path.join(root, "Current", "olitin.exe"),
-      path.join(root, "olitin.bat"),
-      path.join(root, "Current", "olitin.bat")
+    const candidates = isWin
+      ? [
+          path.join(root, "olitin.exe"),
+          path.join(root, "Current", "olitin.exe"),
+          path.join(root, "olitin.bat"),
+          path.join(root, "Current", "olitin.bat")
+        ]
+      : [
+          path.join(root, "olitin.sh"),
+          path.join(root, "Current", "olitin.sh"),
+          path.join(root, "olitin")
+        ];
+    for (const candidate of candidates) {
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          return candidate;
+        }
+      } catch (_) {}
+    }
+  }
+  if (!isWin) {
+    const home = os.homedir();
+    for (const sysCand of [
+      path.join(home, ".local", "bin", "olitin"),
+      "/usr/local/bin/olitin"
     ]) {
-      if (fs.existsSync(candidate)) {
-        return candidate;
-      }
+      try {
+        if (fs.existsSync(sysCand) && fs.statSync(sysCand).isFile()) {
+          return sysCand;
+        }
+      } catch (_) {}
     }
   }
   return "olitin";
@@ -194,12 +218,23 @@ function quoteForShell(str) {
 }
 
 function buildRunLine(exe, args) {
+  const isWin = process.platform === "win32";
   const isPath =
     exe.includes("\\") ||
     exe.includes("/") ||
     exe.toLowerCase().endsWith(".bat") ||
-    exe.toLowerCase().endsWith(".exe");
-  const prefix = isPath ? `& ${quoteForShell(exe)}` : exe;
+    exe.toLowerCase().endsWith(".exe") ||
+    exe.toLowerCase().endsWith(".sh");
+
+  let prefix;
+  if (isWin) {
+    prefix = isPath ? `& ${quoteForShell(exe)}` : exe;
+  } else if (exe.toLowerCase().endsWith(".sh")) {
+    prefix = `bash ${quoteForShell(exe)}`;
+  } else {
+    prefix = isPath ? quoteForShell(exe) : exe;
+  }
+
   if (!args || args.length === 0) {
     return prefix;
   }
@@ -516,9 +551,14 @@ function runSyntaxCheck(document, syntaxCollection) {
   let child;
   try {
     const isBat = exe.toLowerCase().endsWith(".bat") || exe.toLowerCase().endsWith(".cmd");
+    const isSh = exe.toLowerCase().endsWith(".sh");
     if (isBat && process.platform === "win32") {
       child = cp.spawn("cmd.exe", ["/c", exe, ...checkArgs], {
         windowsHide: true,
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+    } else if (isSh && process.platform !== "win32") {
+      child = cp.spawn("bash", [exe, ...checkArgs], {
         stdio: ["pipe", "pipe", "pipe"]
       });
     } else {

@@ -1,0 +1,59 @@
+| Olitin v0.5.4 Showcase: -?-, richPrint, Situational Comments, @SCES, @Tag Aliases, import & glide
+
+import glide
+from glide import Glide
+
+richPrint("<b><font color=\"#00FFAA\">=== OLITIN v0.5.4 DEMO ===</font></b>")
+
+| 1. -?- Tembel Rastgele Secim Operatoru
+variable odul = "Altin" -?- "Elmas" -?- "Zumrut"
+richPrint("<font color=\"gold\">Sandiktan cikan:</font> <b>" .. odul .. "</b>")
+print("Zar sonucu: A") -?- print("Zar sonucu: B") -?- print("Zar sonucu: C")
+
+| 2. Durumsal Yorumlar (|?, |!, |?><, |!><) & @SCES
+variable debug = true
+variable vip = false
+
+|?(debug) richPrint("<dim>[DEBUG] Gelistirici modu aktif.</dim>")
+|!(vip) print("Standart kullanici girisi.")
+
+print("Hos geldin" |?(vip)> .. " [VIP]" < |!(vip)> .. " [Uye]" <)
+
+@SCES("log")
+|?(debug) prit("Bu hatali satir @SCES ile guvenle atlanir!")
+
+| 3. @Tag Kisaltmalari (@Cch, @Dep, @NN)
+@Cch
+int function fib(int n)
+    if n <= 1 then return n end
+    return fib(n - 1) + fib(n - 2)
+end
+print("@Cch fib(30) =", fib(30))
+
+| 4. glide Kutuphanesi (OutIn, string morphing, int/float/Color3, custom type lock)
+variable sahne = {
+    x = 0.0,
+    hp = 100,
+    yazi = "abc",
+    renk = color.red,
+    kilitli = true
+}
+
+Glide variable anim = glide.create(sahne, {
+    duration = 0.25,
+    style = glide.Style.Quad,
+    direction = glide.Direction.OutIn,
+    fps = 30,
+    onPlay = () => richPrint("<i><font color=\"cyan\">[glide] Animasyon basladi!</font></i>"),
+    onComplete = () => richPrint("<b><font color=\"lime\">[glide] Animasyon tamamlandi!</font></b>")
+}, {
+    x = 100.0,
+    hp = 25,
+    yazi = "tygh",
+    renk = color.cyan,
+    kilitli = false  | bool etkilenmez!
+})
+
+anim.play()
+anim.wait()
+print(`Son durum -> x={math.round(sahne.x)}, hp={sahne.hp}, yazi="{sahne.yazi}", kilitli={sahne.kilitli}`)

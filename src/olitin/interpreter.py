@@ -11,6 +11,7 @@ from olitin.ast import (
     Binary,
     BreakStmt,
     CallExpr,
+    ChoiceExpr,
     ClassDecl,
     ContinueStmt,
     ConvertExpr,
@@ -26,6 +27,7 @@ from olitin.ast import (
     FuncDecl,
     FuncExpr,
     IfStmt,
+    ImportStmt,
     IndexExpr,
     Literal,
     MemberExpr,
@@ -36,6 +38,9 @@ from olitin.ast import (
     ReturnStmt,
     RootExpr,
     SelfReturnStmt,
+    SituationalBinary,
+    SituationalExpr,
+    SituationalStmt,
     Stmt,
     StructDecl,
     SuperExpr,
@@ -51,6 +56,7 @@ from olitin.ast import (
 )
 from olitin.errors import OlitinError
 from olitin.lexer import Lexer
+from olitin.libs import BUILTIN_LIBS
 from olitin.parser import Parser
 from olitin.pybridge import import_python_module, olitin_to_py, py_to_olitin
 from olitin.stdlib import AUTO_PROPS, StdLib
@@ -59,6 +65,7 @@ from olitin.values import (
     EnumMember,
     FALSE,
     NULL,
+    NativeType,
     OlitinClass,
     OlitinEnum,
     OlitinFunc,
@@ -88,7 +95,65 @@ from olitin.values import (
 )
 
 _YELLOW = "\033[38;2;250;204;21m"
+_DIM = "\033[2m"
 _RESET = "\033[0m"
+
+
+def _expr_has_situational(expr) -> bool:
+    if expr is None:
+        return False
+    t = type(expr)
+    if t is SituationalExpr or t is SituationalBinary:
+        return True
+    if t is Binary:
+        return _expr_has_situational(expr.left) or _expr_has_situational(expr.right)
+    if t is Unary or t is ConvertExpr:
+        return _expr_has_situational(expr.expr)
+    if t is ChoiceExpr:
+        return any(_expr_has_situational(o) for o in expr.options)
+    if t is CallExpr:
+        return (
+            _expr_has_situational(expr.callee)
+            or any(_expr_has_situational(a) for a in expr.args)
+            or any(_expr_has_situational(v) for _, v in expr.kwargs)
+        )
+    if t is IndexExpr:
+        return _expr_has_situational(expr.target) or _expr_has_situational(expr.index)
+    if t is MemberExpr:
+        return _expr_has_situational(expr.target)
+    if t is RootExpr:
+        return _expr_has_situational(expr.degree) or _expr_has_situational(expr.value)
+    if t is TableExpr:
+        for field in expr.fields:
+            if field[0] == "item" and _expr_has_situational(field[1]):
+                return True
+            if field[0] == "name" and _expr_has_situational(field[2]):
+                return True
+            if field[0] == "index" and (_expr_has_situational(field[1]) or _expr_has_situational(field[2])):
+                return True
+        return False
+    if t is Template:
+        for part in expr.parts:
+            if part[0] == "code" and any(_stmt_has_situational(s) for s in part[1]):
+                return True
+    return False
+
+
+def _stmt_has_situational(stmt) -> bool:
+    t = type(stmt)
+    if t is SituationalStmt:
+        return True
+    if t is ExprStmt:
+        return _expr_has_situational(stmt.expr)
+    if t is Declare:
+        return bool(stmt.values) and any(_expr_has_situational(v) for v in stmt.values)
+    if t is Assign:
+        return any(_expr_has_situational(x) for x in stmt.targets) or any(_expr_has_situational(v) for v in stmt.values)
+    if t is ReturnStmt or t is SelfReturnStmt:
+        return any(_expr_has_situational(v) for v in stmt.values)
+    if t is ThrowStmt:
+        return _expr_has_situational(stmt.value)
+    return False
 
 
 class _ReturnSignal(Exception):
@@ -288,6 +353,14 @@ def _expr_scan(expr) -> tuple[bool, bool]:
                 u = u or us
                 c = c or cs
         return u, c
+    if t is ChoiceExpr:
+        u = False
+        c = False
+        for o in expr.options:
+            u1, c1 = _expr_scan(o)
+            u = u or u1
+            c = c or c1
+        return u, c
     return True, True
 
 
@@ -355,7 +428,7 @@ def _analyze_stmts(stmts: list[Stmt]) -> tuple[bool, bool, bool]:
             if s.visibility == "local":
                 needs_scope = True
             has_closure = True
-        elif t is PyImportStmt:
+        elif t is PyImportStmt or t is ImportStmt:
             if s.visibility == "local":
                 needs_scope = True
         else:
@@ -411,6 +484,8 @@ class Interpreter:
 
         self.current_task = TaskHandle("main") if _task_handle is None else _task_handle
         self._active_tags: set[str] = set()
+        self._active_tag_args: dict[str, str] = {}
+        self._warned_unused_sces: set[int] = set()
         self._deferred_return: list[Value] | None = None
         self._this_stack: list[tuple[object, object]] = []
         self._caller_class_stack: list[object] = []
@@ -447,6 +522,31 @@ class Interpreter:
         text = f"[Deprecated] '{name}' is deprecated{detail}"
         if use_color:
             print(f"{_YELLOW}{text}{_RESET}", file=self.stderr)
+        else:
+            print(text, file=self.stderr)
+
+    def warn_message(self, message: str, node=None) -> None:
+        loc = f"Line {node.line}: " if node is not None else ""
+        try:
+            use_color = hasattr(self.stderr, "isatty") and self.stderr.isatty()
+        except Exception:
+            use_color = False
+        text = f"[Warning] {loc}{message}"
+        if use_color:
+            print(f"{_YELLOW}{text}{_RESET}", file=self.stderr)
+        else:
+            print(text, file=self.stderr)
+
+    def _log_sces_skip(self, err: Exception) -> None:
+        if self._active_tag_args.get("SituationalCommentErrorState", "").lower() != "log":
+            return
+        try:
+            use_color = hasattr(self.stderr, "isatty") and self.stderr.isatty()
+        except Exception:
+            use_color = False
+        text = f"[SCES] Skipped error: {err}"
+        if use_color:
+            print(f"{_DIM}{text}{_RESET}", file=self.stderr)
         else:
             print(text, file=self.stderr)
 
@@ -854,6 +954,11 @@ class Interpreter:
             if t is EnumDecl:
                 self._enum_decl(stmt, ())
                 return None
+            if t is SituationalStmt:
+                return self._situational_stmt(stmt)
+            if t is ImportStmt:
+                self._import_stmt(stmt)
+                return None
             if t is PyImportStmt:
                 self._pyimport_stmt(stmt)
                 return None
@@ -870,9 +975,20 @@ class Interpreter:
         if "NoSelfReturnEffect" in tags:
             incoming = None
 
+        if "SituationalCommentErrorState" in tags and not _stmt_has_situational(stmt):
+            sid = id(stmt)
+            if sid not in self._warned_unused_sces:
+                self._warned_unused_sces.add(sid)
+                self.warn_message(
+                    "Unused @SituationalCommentErrorState (no situational comment found)",
+                    stmt,
+                )
+
         prev_tags = self._active_tags
+        prev_tag_args = self._active_tag_args
         prev_deferred = self._deferred_return
         self._active_tags = tags
+        self._active_tag_args = getattr(stmt, "tag_args", {}) or {}
         self._deferred_return = None
 
         try:
@@ -915,6 +1031,11 @@ class Interpreter:
             if t is EnumDecl:
                 self._enum_decl(stmt, tags)
                 return None
+            if t is SituationalStmt:
+                return self._situational_stmt(stmt)
+            if t is ImportStmt:
+                self._import_stmt(stmt)
+                return None
             if t is PyImportStmt:
                 self._pyimport_stmt(stmt)
                 return None
@@ -940,6 +1061,7 @@ class Interpreter:
             raise OlitinError("unknown statement", stmt.line, stmt.column, self.filename)
         finally:
             self._active_tags = prev_tags
+            self._active_tag_args = prev_tag_args
             self._deferred_return = prev_deferred
 
     def _defer_stmt(self, stmt: DeferStmt) -> None:
@@ -993,6 +1115,44 @@ class Interpreter:
             return value
         if locked_type == "float" and value.kind == "int":
             return Value("float", float(value.data))
+        if locked_type not in ("int", "float", "string", "bool", "table", "color"):
+            type_b = self.scope.resolve_binding(locked_type)
+            type_val = type_b.value if type_b is not None else self.builtins.get(locked_type)
+            if type_val is None:
+                if locked_type == "Glide" and value.kind == "glide":
+                    return value
+                if locked_type == "Task" and value.kind == "task":
+                    return value
+                raise OlitinError(f"unknown type '{locked_type}'", line, column, self.filename)
+            if type_val.kind == "class":
+                if value.kind == "instance" and value.data.cls.is_subclass_of(type_val.data):
+                    return value
+            elif type_val.kind == "struct":
+                if value.kind == "struct_instance" and value.data.struct is type_val.data:
+                    return value
+            elif type_val.kind == "enum":
+                if value.kind == "enum_member" and value.data.enum is type_val.data:
+                    return value
+            elif type_val.kind == "native_type":
+                if value.kind == type_val.data.value_kind:
+                    return value
+            else:
+                raise OlitinError(f"'{locked_type}' is not a valid type", line, column, self.filename)
+            actual = (
+                value.data.cls.name if value.kind == "instance" else (
+                    value.data.struct.name if value.kind == "struct_instance" else (
+                        value.data.enum.name if value.kind == "enum_member" else (
+                            "Glide" if value.kind == "glide" else value.kind
+                        )
+                    )
+                )
+            )
+            raise OlitinError(
+                f"cannot set '{name}' to {phrase(actual)}, this variable is {phrase(locked_type)}",
+                line,
+                column,
+                self.filename,
+            )
         raise OlitinError(
             f"cannot set '{name}' to {phrase(value.kind)}, this variable is {phrase(locked_type)}",
             line,
@@ -1852,6 +2012,75 @@ class Interpreter:
         target_scope = self.scope if stmt.visibility == "local" else self.root_scope
         target_scope.bindings[stmt.name] = Binding(Value("enum", en), const=False, locked_type=None, visibility=stmt.visibility)
 
+    def _eval_sit_cond(self, cond_expr, negated: bool, sces: bool) -> bool:
+        if cond_expr is None:
+            return not negated
+        try:
+            v = self._eval(cond_expr)
+            truth = is_truthy(v)
+        except OlitinError as err:
+            if sces:
+                self._log_sces_skip(err)
+                return False
+            raise
+        return (not truth) if negated else truth
+
+    def _situational_stmt(self, stmt: SituationalStmt) -> _PendingSelfReturn | None:
+        sces = "SituationalCommentErrorState" in self._active_tags or "SituationalCommentErrorState" in stmt.tags
+        if not self._eval_sit_cond(stmt.condition, stmt.negated, sces):
+            return None
+        if stmt.parse_error is not None:
+            if sces:
+                self._log_sces_skip(stmt.parse_error)
+                return None
+            raise stmt.parse_error
+        if not stmt.body:
+            return None
+        if not sces:
+            return self._run_stmts_in_current_scope(stmt.body)
+        try:
+            return self._run_stmts_in_current_scope(stmt.body)
+        except OlitinError as err:
+            self._log_sces_skip(err)
+            return None
+
+    def _import_stmt(self, stmt: ImportStmt) -> None:
+        target_scope = self.scope if stmt.visibility == "local" else self.root_scope
+        lib_builder = BUILTIN_LIBS.get(stmt.module)
+        if lib_builder is not None:
+            cache_key = f"builtin:{stmt.module}"
+            cache = self._runtime["module_cache"]
+            if cache_key not in cache:
+                cache[cache_key] = lib_builder(self)
+            mod_val = cache[cache_key]
+        else:
+            mod_val = self.require_module(stmt.module, stmt)
+
+        if stmt.names is not None:
+            if mod_val.kind != "table":
+                raise OlitinError(
+                    f"module '{stmt.module}' did not export a table; cannot use 'from ... import ...'",
+                    stmt.line,
+                    stmt.column,
+                    self.filename,
+                )
+            tbl: Table = mod_val.data
+            for sym_name, alias in stmt.names:
+                val = tbl.get(Value("string", sym_name))
+                if val.kind == "null":
+                    raise OlitinError(
+                        f"cannot import '{sym_name}' from '{stmt.module}'",
+                        stmt.line,
+                        stmt.column,
+                        self.filename,
+                    )
+                bind_name = sym_name if alias is None else alias
+                target_scope.bindings[bind_name] = Binding(val, const=False, locked_type=None, visibility=stmt.visibility)
+            return
+
+        bind_name = stmt.module.split(".")[-1] if stmt.alias is None else stmt.alias
+        target_scope.bindings[bind_name] = Binding(mod_val, const=False, locked_type=None, visibility=stmt.visibility)
+
     def _pyimport_stmt(self, stmt: PyImportStmt) -> None:
         target_scope = self.scope if stmt.visibility == "local" else self.root_scope
         mod = import_python_module(stmt.module, stmt.line, stmt.column, self.filename)
@@ -2558,6 +2787,56 @@ class Interpreter:
             if not isinstance(owner_cls, OlitinClass) or owner_cls.parent is None:
                 raise OlitinError(f"'{owner_cls.name}' has no parent class", expr.line, expr.column, self.filename)
             return Value("super", SuperRef(inst, owner_cls.parent))
+
+        if t is ChoiceExpr:
+            chosen = self.stdlib.rng.choice(expr.options)
+            return self._eval(chosen)
+
+        if t is SituationalExpr:
+            sces = "SituationalCommentErrorState" in self._active_tags
+            if not self._eval_sit_cond(expr.condition, expr.negated, sces):
+                return VOID
+            if expr.parse_error is not None:
+                if sces:
+                    self._log_sces_skip(expr.parse_error)
+                    return VOID
+                raise expr.parse_error
+            if expr.expr is None:
+                return VOID
+            if not sces:
+                return self._eval(expr.expr)
+            try:
+                return self._eval(expr.expr)
+            except OlitinError as err:
+                self._log_sces_skip(err)
+                return VOID
+
+        if t is SituationalBinary:
+            left = first_value(self._eval(expr.left))
+            sces = "SituationalCommentErrorState" in self._active_tags
+            if not self._eval_sit_cond(expr.condition, expr.negated, sces):
+                return left
+            if expr.parse_error is not None:
+                if sces:
+                    self._log_sces_skip(expr.parse_error)
+                    return left
+                raise expr.parse_error
+            if expr.op is None or expr.right is None:
+                return left
+            try:
+                if expr.op == "??":
+                    return left if left.kind not in ("null", "void") else first_value(self._eval(expr.right))
+                if expr.op == "and":
+                    return first_value(self._eval(expr.right)) if is_truthy(left) else left
+                if expr.op == "or":
+                    return left if is_truthy(left) else first_value(self._eval(expr.right))
+                right = first_value(self._eval(expr.right))
+                return self._binary_op(expr.op, left, right, expr)
+            except OlitinError as err:
+                if sces:
+                    self._log_sces_skip(err)
+                    return left
+                raise
 
         if t is DelayExpr:
             return self._eval_delay_expr(expr)

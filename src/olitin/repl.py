@@ -80,10 +80,10 @@ _REPL_COMPLETIONS = [
     "if", "then", "else", "elseif", "switch", "case", "default", "end",
     "while", "for", "in", "do", "repeat", "until", "break", "continue",
     "try", "catch", "finally", "throw", "with", "as",
-    "return", "selfReturn", "delay", "pyimport", "from", "require",
+    "return", "selfReturn", "delay", "import", "pyimport", "from", "require",
     "true", "false", "null", "and", "or", "not",
-    "@NoNullable", "@NoAssignCancel", "@NoPrintCancel", "@NoSelfReturnEffect", "@Override", "@Final", "@Abstract", "@Static", "@Protected", "@Cache", "@Deprecated",
-    "print", "input", "wait", "type", "isinstance", "tostring", "toint", "tofloat", "tobool", "len",
+    "@NoNullable", "@NoAssignCancel", "@NoPrintCancel", "@NoSelfReturnEffect", "@Override", "@Final", "@Abstract", "@Static", "@Protected", "@Cache", "@Deprecated", "@SituationalCommentErrorState", "@SCES", "@NN", "@NAC", "@NPC", "@NSRE", "@Ovr", "@Fin", "@Abs", "@Stat", "@Prot", "@Cch", "@Dep",
+    "print", "input", "richPrint", "richInput", "richFormat", "wait", "type", "isinstance", "tostring", "toint", "tofloat", "tobool", "len",
     "pairs", "ipairs", "range", "error",
     "math.", "table.", "string.", "color.", "Color3.", "io.", "task.",
     "task.cancel", "task.wake", "task.spawn", "task.delay", "task.runFile", "task.wait", "task.join",
@@ -196,11 +196,11 @@ _HIGHLIGHT_SPEC = re.compile(
     r"|(?P<tag>@[A-Za-z_][A-Za-z0-9_]*)"
     r"|(?P<string>\"(?:\\.|[^\"\\])*\"?|'(?:\\.|[^'\\])*'?|`(?:\\.|[^`\\])*`?)"
     r"|(?P<number>\b\d+(?:\.\d+)?(?:ir\d+|fri|ir|fr|i|f)?\b)"
-    r"|(?P<keyword>\b(?:variable|const|local|global|void|if|then|else|elseif|switch|case|default|end|while|do|for|in|repeat|until|function|fn|class|extends|super|this|new|struct|enum|defer|return|selfReturn|break|continue|try|catch|finally|throw|with|as|delay|pyimport|from|and|or|not)\b)"
+    r"|(?P<keyword>\b(?:variable|const|local|global|void|if|then|else|elseif|switch|case|default|end|while|do|for|in|repeat|until|function|fn|class|extends|super|this|new|struct|enum|defer|return|selfReturn|break|continue|try|catch|finally|throw|with|as|delay|import|pyimport|from|and|or|not)\b)"
     r"|(?P<type>\b(?:int|integer|float|string|str|bool|boolean|table|color)\b)"
     r"|(?P<literal>\b(?:true|false|null)\b)"
     r"|(?P<builtin>\b(?:print|input|wait|type|isinstance|tostring|toint|tofloat|tobool|len|pairs|ipairs|range|error|require|math|table|string|color|Color3|io|task)\b)"
-    r"|(?P<op>\\/=|\\/|=>|\?\?=|\?\?|\?\.|\?\[|==|!=|~=|<=|>=|\*\*=|//=|\+=|-=|\*=|/=|%=|\*\*|//|\.\.|[=+\-*/%<>#])"
+    r"|(?P<op>-\?-|\\/=|\\/|=>|\?\?=|\?\?|\?\.|\?\[|==|!=|~=|<=|>=|\*\*=|//=|\+=|-=|\*=|/=|%=|\*\*|//|\.\.|[=+\-*/%<>#])"
 )
 
 _TOKEN_STYLE_MAP = {

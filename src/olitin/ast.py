@@ -1,4 +1,4 @@
-"""Syntax tree for Olitin v0.5.3."""
+"""Syntax tree for Olitin v0.5.4."""
 
 from dataclasses import dataclass, field
 
@@ -47,6 +47,32 @@ class Binary(Node):
 
 
 @dataclass
+class ChoiceExpr(Node):
+    """Lazy random choice chain: `A -?- B -?- C`."""
+    options: list["Expr"]
+
+
+@dataclass
+class SituationalExpr(Node):
+    """Inline situational comment expression: `|?(cond)> expr <` or `|!(cond)> expr <`."""
+    condition: "Expr | None"
+    negated: bool
+    expr: "Expr | None"
+    parse_error: object = None
+
+
+@dataclass
+class SituationalBinary(Node):
+    """Inline situational operator suffix: `left |?(cond)> op right <`."""
+    left: "Expr"
+    condition: "Expr | None"
+    negated: bool
+    op: str | None
+    right: "Expr | None"
+    parse_error: object = None
+
+
+@dataclass
 class RootExpr(Node):
     degree: "Expr | None"
     value: "Expr"
@@ -63,22 +89,22 @@ class CallExpr(Node):
     callee: "Expr"
     args: list["Expr"]
     kwargs: list[tuple[str, "Expr"]] = field(default_factory=list)
-    optional: bool = False  # True for fn?.(args)
+    optional: bool = False
 
 
 @dataclass
 class IndexExpr(Node):
     target: "Expr"
     index: "Expr"
-    optional: bool = False  # True for a?[i]
+    optional: bool = False
 
 
 @dataclass
 class MemberExpr(Node):
     target: "Expr"
     member: str
-    all_parents: bool = False  # True for .Parent*
-    optional: bool = False     # True for a?.b
+    all_parents: bool = False
+    optional: bool = False
 
 
 @dataclass
@@ -123,6 +149,9 @@ Expr = (
     | SuperExpr
     | Unary
     | Binary
+    | ChoiceExpr
+    | SituationalExpr
+    | SituationalBinary
     | RootExpr
     | ConvertExpr
     | CallExpr
@@ -140,7 +169,7 @@ Expr = (
 @dataclass
 class Declare(Node):
     names: list[str]
-    visibility: str  # "global" or "local"
+    visibility: str
     const: bool
     type_name: str | None
     values: list[Expr] | None
@@ -154,24 +183,39 @@ class Assign(Node):
     op: str
     values: list[Expr]
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
 class ExprStmt(Node):
     expr: Expr
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class SituationalStmt(Node):
+    """Line situational comment: `|?(cond) stmt` or `|!(cond) stmt` or `|? stmt`."""
+    condition: Expr | None
+    negated: bool
+    body: list["Stmt"]
+    parse_error: object = None
+    tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
 class DoStmt(Node):
     body: list["Stmt"]
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
 class DeferStmt(Node):
     body: list["Stmt"]
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -185,6 +229,7 @@ class IfStmt(Node):
     branches: list[IfBranch]
     else_body: list["Stmt"] | None
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -199,6 +244,7 @@ class SwitchStmt(Node):
     cases: list[SwitchCase]
     default_body: list["Stmt"] | None
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -206,6 +252,7 @@ class WhileStmt(Node):
     condition: Expr
     body: list["Stmt"]
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -213,6 +260,7 @@ class RepeatStmt(Node):
     body: list["Stmt"]
     condition: Expr
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -223,6 +271,7 @@ class ForNumericStmt(Node):
     step: Expr | None
     body: list["Stmt"]
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -231,6 +280,7 @@ class ForInStmt(Node):
     iterable: Expr
     body: list["Stmt"]
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -284,12 +334,23 @@ class EnumDecl(Node):
 
 
 @dataclass
+class ImportStmt(Node):
+    module: str
+    alias: str | None = None
+    names: list[tuple[str, str | None]] | None = None
+    visibility: str = "global"
+    tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
 class PyImportStmt(Node):
     module: str
     alias: str | None = None
     names: list[tuple[str, str | None]] | None = None
     visibility: str = "global"
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -299,12 +360,14 @@ class TryStmt(Node):
     catch_body: list["Stmt"] | None
     finally_body: list["Stmt"] | None
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
 class ThrowStmt(Node):
     value: Expr
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -313,34 +376,40 @@ class WithStmt(Node):
     alias: str | None
     body: list["Stmt"]
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
 class ReturnStmt(Node):
     values: list[Expr]
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
 class SelfReturnStmt(Node):
     values: list[Expr]
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
 class BreakStmt(Node):
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
 class ContinueStmt(Node):
     tags: list[str] = field(default_factory=list)
+    tag_args: dict[str, str] = field(default_factory=dict)
 
 
 Stmt = (
     Declare
     | Assign
     | ExprStmt
+    | SituationalStmt
     | DoStmt
     | DeferStmt
     | IfStmt
@@ -353,6 +422,7 @@ Stmt = (
     | ClassDecl
     | StructDecl
     | EnumDecl
+    | ImportStmt
     | PyImportStmt
     | TryStmt
     | ThrowStmt

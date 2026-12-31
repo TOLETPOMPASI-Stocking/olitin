@@ -54,6 +54,7 @@ _KEYWORDS = {
     "switch": TokenKind.SWITCH,
     "case": TokenKind.CASE,
     "default": TokenKind.DEFAULT,
+    "import": TokenKind.IMPORT,
     "pyimport": TokenKind.PYIMPORT,
     "from": TokenKind.FROM,
 }
@@ -172,7 +173,19 @@ class Lexer:
                 self.tokens.append(Token(TokenKind.PLUS, "+", line, column))
             return
 
+        if ch == "|":
+            if self._peek(1) in ("?", "!"):
+                self._situational_comment()
+                return
+            raise OlitinError(f"unexpected character {ch!r}", line, column, self.filename)
+
         if ch == "-":
+            if self._peek(1) == "?" and self._peek(2) == "-":
+                self._bump()
+                self._bump()
+                self._bump()
+                self.tokens.append(Token(TokenKind.CHOICE, "-?-", line, column))
+                return
             self._bump()
             if self._peek() == "=":
                 self._bump()
@@ -342,6 +355,10 @@ class Lexer:
                 raise OlitinError("unterminated interpolation", start_line, start_col, self.filename)
             ch = self._peek()
             if ch == "|":
+                if self._peek(1) in ("?", "!"):
+                    self._bump()
+                    self._bump()
+                    continue
                 self._comment()
                 continue
             if ch in ("'", '"'):
@@ -464,6 +481,8 @@ class Lexer:
                 self._bump()
                 continue
             if ch == "|":
+                if self._peek(1) in ("?", "!"):
+                    break
                 self._comment()
                 continue
             break
@@ -481,6 +500,118 @@ class Lexer:
             return
         while not self._done() and self._peek() != "\n":
             self._bump()
+
+    def _situational_comment(self) -> None:
+        line, column = self.line, self.column
+        self._bump()
+        marker = self._bump()
+        negated = marker == "!"
+
+        cond_src: str | None = None
+        cond_line, cond_col = self.line, self.column
+
+        if self._peek() == "(":
+            self._bump()
+            cond_line, cond_col = self.line, self.column
+            c_start = self.index
+            depth = 1
+            while depth > 0:
+                if self._done():
+                    raise OlitinError("unterminated situational comment condition", line, column, self.filename)
+                ch = self._peek()
+                if ch in ("'", '"'):
+                    ql, qc = self.line, self.column
+                    q = self._bump()
+                    self._string_body(q, ql, qc)
+                    continue
+                if ch == "`":
+                    self._skip_template()
+                    continue
+                if ch == "(":
+                    depth += 1
+                    self._bump()
+                    continue
+                if ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        cond_src = self.source[c_start:self.index]
+                        self._bump()
+                        break
+                    self._bump()
+                    continue
+                self._bump()
+
+        if self._peek() == ">":
+            self._bump()
+            body_line, body_col = self.line, self.column
+            b_start = self.index
+            paren_depth = 0
+            brack_depth = 0
+            brace_depth = 0
+            while not self._done():
+                ch = self._peek()
+                if ch in ("'", '"'):
+                    ql, qc = self.line, self.column
+                    q = self._bump()
+                    self._string_body(q, ql, qc)
+                    continue
+                if ch == "`":
+                    self._skip_template()
+                    continue
+                if ch == "(":
+                    paren_depth += 1
+                    self._bump()
+                    continue
+                if ch == ")":
+                    paren_depth = max(0, paren_depth - 1)
+                    self._bump()
+                    continue
+                if ch == "[":
+                    brack_depth += 1
+                    self._bump()
+                    continue
+                if ch == "]":
+                    brack_depth = max(0, brack_depth - 1)
+                    self._bump()
+                    continue
+                if ch == "{":
+                    brace_depth += 1
+                    self._bump()
+                    continue
+                if ch == "}":
+                    brace_depth = max(0, brace_depth - 1)
+                    self._bump()
+                    continue
+                if ch == "<" and paren_depth == 0 and brack_depth == 0 and brace_depth == 0:
+                    body_src = self.source[b_start:self.index]
+                    self._bump()
+                    self.tokens.append(
+                        Token(
+                            TokenKind.SIT_INLINE,
+                            (negated, cond_src, body_src, cond_line, cond_col, body_line, body_col),
+                            line,
+                            column,
+                        )
+                    )
+                    return
+                self._bump()
+            raise OlitinError("unterminated inline situational comment (missing '<')", line, column, self.filename)
+
+        while not self._done() and self._peek() in (" ", "\t"):
+            self._bump()
+        body_line, body_col = self.line, self.column
+        b_start = self.index
+        while not self._done() and self._peek() != "\n":
+            self._bump()
+        body_src = self.source[b_start:self.index]
+        self.tokens.append(
+            Token(
+                TokenKind.SIT_LINE,
+                (negated, cond_src, body_src, cond_line, cond_col, body_line, body_col),
+                line,
+                column,
+            )
+        )
 
     def _peek(self, offset: int = 0) -> str:
         index = self.index + offset

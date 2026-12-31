@@ -1,10 +1,11 @@
-"""Parse Olitin v0.5.3: OOP tags, struct, enum, defer, arrow lambdas, null operators, classes, switch, pyimport."""
+"""Parse Olitin v0.5.4: -?-, import, custom type locking, situational comments, @Tag aliases, OOP, lambdas."""
 
 from olitin.ast import (
     Assign,
     Binary,
     BreakStmt,
     CallExpr,
+    ChoiceExpr,
     ClassDecl,
     ContinueStmt,
     ConvertExpr,
@@ -22,6 +23,7 @@ from olitin.ast import (
     FuncExpr,
     IfBranch,
     IfStmt,
+    ImportStmt,
     IndexExpr,
     Literal,
     MemberExpr,
@@ -33,6 +35,9 @@ from olitin.ast import (
     ReturnStmt,
     RootExpr,
     SelfReturnStmt,
+    SituationalBinary,
+    SituationalExpr,
+    SituationalStmt,
     Stmt,
     StructDecl,
     SuperExpr,
@@ -64,18 +69,31 @@ _SHORT_TYPES = {
     "t": "table",
 }
 
-_KNOWN_TAGS = {
-    "NoNullable",
-    "NoAssignCancel",
-    "NoPrintCancel",
-    "NoSelfReturnEffect",
-    "Override",
-    "Final",
-    "Abstract",
-    "Static",
-    "Protected",
-    "Cache",
-    "Deprecated",
+_TAG_ALIASES = {
+    "NoNullable": "NoNullable",
+    "NN": "NoNullable",
+    "NoAssignCancel": "NoAssignCancel",
+    "NAC": "NoAssignCancel",
+    "NoPrintCancel": "NoPrintCancel",
+    "NPC": "NoPrintCancel",
+    "NoSelfReturnEffect": "NoSelfReturnEffect",
+    "NSRE": "NoSelfReturnEffect",
+    "SituationalCommentErrorState": "SituationalCommentErrorState",
+    "SCES": "SituationalCommentErrorState",
+    "Override": "Override",
+    "Ovr": "Override",
+    "Final": "Final",
+    "Fin": "Final",
+    "Abstract": "Abstract",
+    "Abs": "Abstract",
+    "Static": "Static",
+    "Stat": "Static",
+    "Protected": "Protected",
+    "Prot": "Protected",
+    "Cache": "Cache",
+    "Cch": "Cache",
+    "Deprecated": "Deprecated",
+    "Dep": "Deprecated",
 }
 
 _ASSIGN_OPS = {
@@ -98,6 +116,26 @@ _COMP_OPS = {
     TokenKind.LTE: "<=",
     TokenKind.GT: ">",
     TokenKind.GTE: ">=",
+}
+
+_INLINE_SUFFIX_OPS = {
+    TokenKind.DOTDOT: "..",
+    TokenKind.PLUS: "+",
+    TokenKind.MINUS: "-",
+    TokenKind.STAR: "*",
+    TokenKind.SLASH: "/",
+    TokenKind.SLASHSLASH: "//",
+    TokenKind.PERCENT: "%",
+    TokenKind.STARSTAR: "**",
+    TokenKind.EQEQ: "==",
+    TokenKind.BANGEQ: "!=",
+    TokenKind.LT: "<",
+    TokenKind.LTE: "<=",
+    TokenKind.GT: ">",
+    TokenKind.GTE: ">=",
+    TokenKind.AND: "and",
+    TokenKind.OR: "or",
+    TokenKind.QMARK_QMARK: "??",
 }
 
 _SPELLING = {
@@ -126,10 +164,13 @@ _SPELLING = {
     TokenKind.AT: "'@'",
     TokenKind.HASH: "'#'",
     TokenKind.ARROW: "'=>'",
+    TokenKind.CHOICE: "'-?-'",
     TokenKind.QMARK_QMARK: "'??'",
     TokenKind.QMARK_QMARK_EQUAL: "'??='",
     TokenKind.QMARK_DOT: "'?.'",
     TokenKind.QMARK_LBRACK: "'?['",
+    TokenKind.SIT_LINE: "a situational comment",
+    TokenKind.SIT_INLINE: "an inline situational comment",
     TokenKind.MINUS: "'-'",
     TokenKind.PLUS: "'+'",
     TokenKind.STAR: "'*'",
@@ -178,6 +219,7 @@ _SPELLING = {
     TokenKind.SWITCH: "'switch'",
     TokenKind.CASE: "'case'",
     TokenKind.DEFAULT: "'default'",
+    TokenKind.IMPORT: "'import'",
     TokenKind.PYIMPORT: "'pyimport'",
     TokenKind.FROM: "'from'",
 }
@@ -195,15 +237,17 @@ _MEMBER_NAME_KINDS = {
     TokenKind.ENUM,
     TokenKind.STRUCT,
     TokenKind.DEFER,
+    TokenKind.IMPORT,
 }
 
 
 class Parser:
-    def __init__(self, tokens: list[Token], filename: str = "<stdin>"):
+    def __init__(self, tokens: list[Token], filename: str = "<stdin>", *, sces_active: bool = False):
         self.tokens = tokens
         self.filename = filename
         self.index = 0
         self._root_depth = 0
+        self._sces_active = sces_active
 
     def parse(self) -> Program:
         statements = self._parse_statements(stop_kinds={TokenKind.EOF})
@@ -231,30 +275,44 @@ class Parser:
             if name_tok.kind != TokenKind.IDENT:
                 raise self._error("expected a tag name after '@'", name_tok)
             self._advance()
-            if name_tok.value not in _KNOWN_TAGS:
+            raw_name = str(name_tok.value)
+            canonical = _TAG_ALIASES.get(raw_name)
+            if canonical is None:
                 raise OlitinError(
-                    f"unknown tag '@{name_tok.value}'",
+                    f"unknown tag '@{raw_name}'",
                     at_tok.line,
                     at_tok.column,
                     self.filename,
                 )
-            tag_name = str(name_tok.value)
-            tags.append(tag_name)
-            # Optional string argument, e.g. @Deprecated("use newFn instead")
+            tags.append(canonical)
             if self._check(TokenKind.LPAREN):
                 self._advance()
                 self._skip_newlines()
                 msg_tok = self._expect(TokenKind.STRING, "a string message inside tag parentheses")
                 self._skip_newlines()
                 self._expect(TokenKind.RPAREN, "')'")
-                tag_args[tag_name] = str(msg_tok.value)
+                tag_args[canonical] = str(msg_tok.value)
             self._skip_separators()
         return tags, tag_args
 
     def _statement(self) -> Stmt:
         tags, tag_args = self._parse_tags()
+        prev_sces = self._sces_active
+        if "SituationalCommentErrorState" in tags:
+            self._sces_active = True
+        try:
+            stmt = self._parse_statement_body(tags, tag_args)
+            if tag_args and not getattr(stmt, "tag_args", None):
+                stmt.tag_args = tag_args
+            return stmt
+        finally:
+            self._sces_active = prev_sces
+
+    def _parse_statement_body(self, tags: list[str], tag_args: dict[str, str]) -> Stmt:
         tok = self._peek()
 
+        if tok.kind == TokenKind.SIT_LINE:
+            return self._situational_line_stmt(tags, tag_args)
         if tok.kind == TokenKind.IF:
             return self._if_stmt(tags)
         if tok.kind == TokenKind.SWITCH:
@@ -281,13 +339,13 @@ class Parser:
             return self._self_return_stmt(tags)
         if tok.kind == TokenKind.BREAK:
             self._advance()
-            return BreakStmt(tok.line, tok.column, tags=tags)
+            return BreakStmt(tok.line, tok.column, tags=tags, tag_args=tag_args)
         if tok.kind == TokenKind.CONTINUE:
             self._advance()
-            return ContinueStmt(tok.line, tok.column, tags=tags)
+            return ContinueStmt(tok.line, tok.column, tags=tags, tag_args=tag_args)
 
-        if self._starts_pyimport():
-            return self._pyimport_stmt(tags)
+        if self._starts_import_or_pyimport():
+            return self._import_or_pyimport_stmt(tags, tag_args)
 
         if self._starts_class_decl():
             return self._class_decl(tags, tag_args)
@@ -318,7 +376,7 @@ class Parser:
                 raise self._error("expected '=' for multi-target assignment", op_tok)
             self._advance()
             values = self._expr_list()
-            return Assign(expr.line, expr.column, targets, "=", values, tags=tags)
+            return Assign(expr.line, expr.column, targets, "=", values, tags=tags, tag_args=tag_args)
 
         op_tok = self._peek()
         if op_tok.kind in _ASSIGN_OPS:
@@ -327,9 +385,148 @@ class Parser:
             self._advance()
             op = _ASSIGN_OPS[op_tok.kind]
             values = self._expr_list() if op == "=" else [self._expression()]
-            return Assign(expr.line, expr.column, [expr], op, values, tags=tags)
+            return Assign(expr.line, expr.column, [expr], op, values, tags=tags, tag_args=tag_args)
 
-        return ExprStmt(expr.line, expr.column, expr, tags=tags)
+        return ExprStmt(expr.line, expr.column, expr, tags=tags, tag_args=tag_args)
+
+    # --- Situational Comments ---
+
+    def _parse_sit_condition(self, cond_src: str | None, cond_line: int, cond_col: int) -> Expr | None:
+        if cond_src is None:
+            return None
+        if not cond_src.strip():
+            raise OlitinError("empty condition in situational comment", cond_line, cond_col, self.filename)
+        c_tokens = Lexer(cond_src, self.filename, cond_line, cond_col).tokenize()
+        c_parser = Parser(c_tokens, self.filename, sces_active=self._sces_active)
+        c_parser._skip_newlines()
+        cond_expr = c_parser._expression()
+        c_parser._skip_separators()
+        if not c_parser._check(TokenKind.EOF):
+            raise c_parser._error("unexpected token in situational comment condition", c_parser._peek())
+        return cond_expr
+
+    def _situational_line_stmt(self, tags: list[str], tag_args: dict[str, str]) -> SituationalStmt:
+        tok = self._advance()
+        negated, cond_src, body_src, cond_line, cond_col, body_line, body_col = tok.value
+        has_sces = self._sces_active or ("SituationalCommentErrorState" in tags)
+
+        if cond_src is None and not has_sces:
+            raise OlitinError(
+                "situational comment without a condition requires @SituationalCommentErrorState (@SCES)",
+                tok.line,
+                tok.column,
+                self.filename,
+            )
+
+        cond_expr = self._parse_sit_condition(cond_src, cond_line, cond_col)
+        body_stmts: list[Stmt] = []
+        parse_error = None
+
+        if body_src.strip():
+            try:
+                b_tokens = Lexer(body_src, self.filename, body_line, body_col).tokenize()
+                b_parser = Parser(b_tokens, self.filename, sces_active=has_sces)
+                body_stmts = b_parser._parse_statements({TokenKind.EOF})
+            except OlitinError as err:
+                if has_sces:
+                    parse_error = err
+                else:
+                    raise
+
+        return SituationalStmt(
+            tok.line,
+            tok.column,
+            cond_expr,
+            negated,
+            body_stmts,
+            parse_error=parse_error,
+            tags=tags,
+            tag_args=tag_args,
+        )
+
+    def _parse_sit_inline_expr(self, tok: Token) -> SituationalExpr:
+        negated, cond_src, body_src, cond_line, cond_col, body_line, body_col = tok.value
+        if cond_src is None and not self._sces_active:
+            raise OlitinError(
+                "inline situational comment without a condition requires @SituationalCommentErrorState (@SCES)",
+                tok.line,
+                tok.column,
+                self.filename,
+            )
+        cond_expr = self._parse_sit_condition(cond_src, cond_line, cond_col)
+        body_expr = None
+        parse_error = None
+
+        if body_src.strip():
+            try:
+                b_tokens = Lexer(body_src, self.filename, body_line, body_col).tokenize()
+                b_parser = Parser(b_tokens, self.filename, sces_active=self._sces_active)
+                b_parser._skip_newlines()
+                body_expr = b_parser._expression()
+                b_parser._skip_separators()
+                if not b_parser._check(TokenKind.EOF):
+                    raise b_parser._error("unexpected token in inline situational comment", b_parser._peek())
+            except OlitinError as err:
+                if self._sces_active:
+                    parse_error = err
+                else:
+                    raise
+
+        return SituationalExpr(tok.line, tok.column, cond_expr, negated, body_expr, parse_error=parse_error)
+
+    def _try_parse_sit_inline_suffix(self, left: Expr) -> Expr | None:
+        if not self._check(TokenKind.SIT_INLINE):
+            return None
+        tok = self._peek()
+        negated, cond_src, body_src, cond_line, cond_col, body_line, body_col = tok.value
+        if not body_src.strip():
+            return None
+
+        try:
+            b_tokens = Lexer(body_src, self.filename, body_line, body_col).tokenize()
+        except OlitinError as err:
+            if not self._sces_active:
+                raise
+            stripped = body_src.lstrip()
+            if stripped[:2] in ("..", "==", "!=", "~=", "<=", ">=", "**", "//", "??") or stripped[:1] in "+-*/%<>":
+                self._advance()
+                cond_expr = self._parse_sit_condition(cond_src, cond_line, cond_col)
+                return SituationalBinary(tok.line, tok.column, left, cond_expr, negated, None, None, parse_error=err)
+            return None
+
+        idx = 0
+        while idx < len(b_tokens) and b_tokens[idx].kind == TokenKind.NEWLINE:
+            idx += 1
+        if idx >= len(b_tokens) or b_tokens[idx].kind not in _INLINE_SUFFIX_OPS:
+            return None
+
+        self._advance()
+        if cond_src is None and not self._sces_active:
+            raise OlitinError(
+                "inline situational comment without a condition requires @SituationalCommentErrorState (@SCES)",
+                tok.line,
+                tok.column,
+                self.filename,
+            )
+        cond_expr = self._parse_sit_condition(cond_src, cond_line, cond_col)
+        op_str = _INLINE_SUFFIX_OPS[b_tokens[idx].kind]
+        right_expr = None
+        parse_error = None
+        try:
+            b_parser = Parser(b_tokens[idx + 1 :], self.filename, sces_active=self._sces_active)
+            b_parser._skip_newlines()
+            right_expr = b_parser._expression()
+            b_parser._skip_separators()
+            if not b_parser._check(TokenKind.EOF):
+                raise b_parser._error("unexpected token in inline situational comment", b_parser._peek())
+        except OlitinError as err:
+            if self._sces_active:
+                parse_error = err
+            else:
+                raise
+        return SituationalBinary(tok.line, tok.column, left, cond_expr, negated, op_str, right_expr, parse_error=parse_error)
+
+    # --- Imports / Declarations ---
 
     def _starts_vis_then(self, target_kinds: set[TokenKind]) -> bool:
         tok = self._peek()
@@ -351,36 +548,52 @@ class Parser:
             return "global"
         return "global"
 
-    def _starts_pyimport(self) -> bool:
-        return self._starts_vis_then({TokenKind.PYIMPORT, TokenKind.FROM})
+    def _starts_import_or_pyimport(self) -> bool:
+        return self._starts_vis_then({TokenKind.IMPORT, TokenKind.PYIMPORT, TokenKind.FROM})
 
-    def _pyimport_stmt(self, tags: list[str]) -> PyImportStmt:
+    def _import_or_pyimport_stmt(self, tags: list[str], tag_args: dict[str, str]) -> ImportStmt | PyImportStmt:
         start = self._peek()
         visibility = self._consume_optional_vis()
 
         if self._match(TokenKind.FROM):
             module = self._parse_dotted_module_name()
-            self._expect(TokenKind.PYIMPORT, "'pyimport'")
+            is_py = False
+            if self._match(TokenKind.PYIMPORT):
+                is_py = True
+            elif self._match(TokenKind.IMPORT):
+                is_py = False
+            else:
+                raise self._error("expected 'import' or 'pyimport'", self._peek())
+
             names: list[tuple[str, str | None]] = []
             while True:
                 nm_tok = self._expect_ident_or_type("a symbol name")
                 alias = None
                 if self._match(TokenKind.AS):
-                    alias = self._expect_ident_or_type("an alias").value
-                names.append((str(nm_tok.value), None if alias is None else str(alias)))
+                    alias = str(self._expect_ident_or_type("an alias").value)
+                names.append((str(nm_tok.value), alias))
                 if not self._match(TokenKind.COMMA):
                     break
-            return PyImportStmt(start.line, start.column, module, None, names, visibility, tags=tags)
+            if is_py:
+                return PyImportStmt(start.line, start.column, module, None, names, visibility, tags=tags, tag_args=tag_args)
+            return ImportStmt(start.line, start.column, module, None, names, visibility, tags=tags, tag_args=tag_args)
 
-        self._expect(TokenKind.PYIMPORT, "'pyimport'")
+        if self._match(TokenKind.PYIMPORT):
+            module = self._parse_dotted_module_name()
+            alias = None
+            if self._match(TokenKind.AS):
+                alias = str(self._expect_ident_or_type("an alias").value)
+            return PyImportStmt(start.line, start.column, module, alias, None, visibility, tags=tags, tag_args=tag_args)
+
+        self._expect(TokenKind.IMPORT, "'import'")
         module = self._parse_dotted_module_name()
         alias = None
         if self._match(TokenKind.AS):
             alias = str(self._expect_ident_or_type("an alias").value)
-        return PyImportStmt(start.line, start.column, module, alias, None, visibility, tags=tags)
+        return ImportStmt(start.line, start.column, module, alias, None, visibility, tags=tags, tag_args=tag_args)
 
     def _parse_dotted_module_name(self) -> str:
-        first = self._expect_ident_or_type("a Python module name")
+        first = self._expect_ident_or_type("a module name")
         parts = [str(first.value)]
         while self._match(TokenKind.DOT):
             parts.append(str(self._expect_ident_or_type("a module name part").value))
@@ -511,30 +724,37 @@ class Parser:
         expr = self._expression()
         return DeferStmt(tok.line, tok.column, [ExprStmt(expr.line, expr.column, expr)], tags=tags)
 
+    def _is_fn_kw(self, offset: int) -> bool:
+        t = self._peek(offset)
+        return t.kind == TokenKind.FUNCTION or (t.kind == TokenKind.IDENT and t.value == "fn")
+
     def _starts_function_decl(self) -> bool:
         offset = 0
         t = self._peek(offset)
+
+        if self._is_fn_kw(offset) and self._peek(offset + 1).kind == TokenKind.IDENT:
+            return True
 
         if t.kind in (TokenKind.LOCAL, TokenKind.GLOBAL) or (
             t.kind == TokenKind.IDENT and t.value in _SHORT_VIS
         ):
             offset += 1
             t = self._peek(offset)
+            if self._is_fn_kw(offset) and self._peek(offset + 1).kind == TokenKind.IDENT:
+                return True
 
-        if t.kind in (TokenKind.TYPE, TokenKind.VOID) or (
-            t.kind == TokenKind.IDENT and t.value in _SHORT_TYPES
-        ):
-            offset += 1
-            t = self._peek(offset)
+        if t.kind in (TokenKind.TYPE, TokenKind.VOID, TokenKind.IDENT):
+            if self._is_fn_kw(offset + 1) and self._peek(offset + 2).kind == TokenKind.IDENT:
+                return True
 
-        if t.kind == TokenKind.FUNCTION:
-            nxt = self._peek(offset + 1)
-            return nxt.kind == TokenKind.IDENT
+        return False
 
-        if t.kind == TokenKind.IDENT and t.value == "fn":
-            nxt = self._peek(offset + 1)
-            return nxt.kind == TokenKind.IDENT
-
+    def _is_var_kw_at(self, offset: int) -> bool:
+        t = self._peek(offset)
+        if t.kind == TokenKind.VARIABLE:
+            return True
+        if t.kind == TokenKind.IDENT and t.value == "v" and self._peek(offset + 1).kind == TokenKind.IDENT:
+            return True
         return False
 
     def _starts_declaration(self) -> bool:
@@ -551,25 +771,29 @@ class Parser:
         if tok.kind != TokenKind.IDENT:
             return False
 
+        if self._is_var_kw_at(0):
+            return True
+
+        if self._is_var_kw_at(1):
+            return True
+
         offset = 0
         t = self._peek(offset)
-        if t.kind in (TokenKind.LOCAL, TokenKind.GLOBAL) or (
-            t.kind == TokenKind.IDENT and t.value in _SHORT_VIS
-        ):
+        if t.kind == TokenKind.IDENT and t.value in _SHORT_VIS:
             offset += 1
+            if self._is_var_kw_at(offset):
+                return True
             t = self._peek(offset)
 
         if t.kind == TokenKind.CONST or (t.kind == TokenKind.IDENT and t.value == "c"):
             offset += 1
+            if self._is_var_kw_at(offset):
+                return True
             t = self._peek(offset)
 
-        if t.kind == TokenKind.TYPE or (t.kind == TokenKind.IDENT and t.value in _SHORT_TYPES):
-            offset += 1
-            t = self._peek(offset)
-
-        if t.kind == TokenKind.VARIABLE or (t.kind == TokenKind.IDENT and t.value == "v"):
-            nxt = self._peek(offset + 1)
-            return nxt.kind == TokenKind.IDENT
+        if t.kind in (TokenKind.TYPE, TokenKind.IDENT):
+            if self._is_var_kw_at(offset + 1):
+                return True
 
         return False
 
@@ -589,12 +813,21 @@ class Parser:
             visibility = "global"
             has_vis = True
         elif tok.kind == TokenKind.IDENT and tok.value in _SHORT_VIS:
-            self._advance()
-            visibility = _SHORT_VIS[tok.value]
-            has_vis = True
+            if not (self._peek(1).kind == TokenKind.IDENT and self._peek(1).value not in ("c", "v") and not self._is_var_kw_at(2) and self._peek(1).value not in _SHORT_TYPES):
+                self._advance()
+                visibility = _SHORT_VIS[tok.value]
+                has_vis = True
 
         tok = self._peek()
-        if tok.kind == TokenKind.CONST or (tok.kind == TokenKind.IDENT and tok.value == "c"):
+        if tok.kind == TokenKind.CONST or (
+            tok.kind == TokenKind.IDENT
+            and tok.value == "c"
+            and (
+                self._is_var_kw_at(1)
+                or self._peek(1).kind == TokenKind.TYPE
+                or (self._peek(1).kind == TokenKind.IDENT and self._is_var_kw_at(2))
+            )
+        ):
             self._advance()
             const = True
 
@@ -602,8 +835,8 @@ class Parser:
         if tok.kind == TokenKind.TYPE:
             type_name = tok.value
             self._advance()
-        elif tok.kind == TokenKind.IDENT and tok.value in _SHORT_TYPES:
-            type_name = _SHORT_TYPES[tok.value]
+        elif tok.kind == TokenKind.IDENT and self._is_var_kw_at(1):
+            type_name = _SHORT_TYPES.get(tok.value, tok.value)
             self._advance()
 
         tok = self._peek()
@@ -656,20 +889,22 @@ class Parser:
         elif tok.kind == TokenKind.GLOBAL:
             self._advance()
             visibility = "global"
-        elif tok.kind == TokenKind.IDENT and tok.value in _SHORT_VIS:
-            self._advance()
-            visibility = _SHORT_VIS[tok.value]
+        elif tok.kind == TokenKind.IDENT and tok.value in _SHORT_VIS and not self._is_fn_kw(0):
+            if self._is_fn_kw(1) or self._is_fn_kw(2):
+                self._advance()
+                visibility = _SHORT_VIS[tok.value]
 
         tok = self._peek()
-        if tok.kind == TokenKind.VOID:
-            self._advance()
-            is_void = True
-        elif tok.kind == TokenKind.TYPE:
-            return_type = tok.value
-            self._advance()
-        elif tok.kind == TokenKind.IDENT and tok.value in _SHORT_TYPES:
-            return_type = _SHORT_TYPES[tok.value]
-            self._advance()
+        if not self._is_fn_kw(0):
+            if tok.kind == TokenKind.VOID:
+                self._advance()
+                is_void = True
+            elif tok.kind == TokenKind.TYPE:
+                return_type = tok.value
+                self._advance()
+            elif tok.kind == TokenKind.IDENT and self._is_fn_kw(1):
+                return_type = _SHORT_TYPES.get(tok.value, tok.value)
+                self._advance()
 
         tok = self._peek()
         if tok.kind == TokenKind.FUNCTION or (tok.kind == TokenKind.IDENT and tok.value == "fn"):
@@ -722,10 +957,9 @@ class Parser:
                     self._advance()
                 elif (
                     t.kind == TokenKind.IDENT
-                    and t.value in _SHORT_TYPES
-                    and self._peek(1).kind == TokenKind.IDENT
+                    and self._peek(1).kind in (TokenKind.IDENT, TokenKind.VARIABLE)
                 ):
-                    p_type = _SHORT_TYPES[t.value]
+                    p_type = _SHORT_TYPES.get(t.value, t.value)
                     self._advance()
 
                 if self._check(TokenKind.VARIABLE):
@@ -970,7 +1204,18 @@ class Parser:
     # --- Expressions ---
 
     def _expression(self):
-        return self._coalesce()
+        return self._choice()
+
+    def _choice(self):
+        left = self._coalesce()
+        if not self._check(TokenKind.CHOICE):
+            return left
+        first_tok = self._peek()
+        options = [left]
+        while self._match(TokenKind.CHOICE):
+            self._skip_newlines()
+            options.append(self._coalesce())
+        return ChoiceExpr(first_tok.line, first_tok.column, options)
 
     def _coalesce(self):
         left = self._or()
@@ -1028,10 +1273,17 @@ class Parser:
 
     def _concat(self):
         left = self._additive()
-        while self._check(TokenKind.DOTDOT):
-            op = self._advance()
-            right = self._additive()
-            left = Binary(op.line, op.column, "..", left, right)
+        while True:
+            if self._check(TokenKind.DOTDOT):
+                op = self._advance()
+                right = self._additive()
+                left = Binary(op.line, op.column, "..", left, right)
+                continue
+            suffix = self._try_parse_sit_inline_suffix(left)
+            if suffix is not None:
+                left = suffix
+                continue
+            break
         return left
 
     def _additive(self):
@@ -1126,7 +1378,6 @@ class Parser:
             if tok.kind in (TokenKind.DOT, TokenKind.QMARK_DOT):
                 optional = tok.kind == TokenKind.QMARK_DOT
                 self._advance()
-                # Optional call syntax: `fn?.(args)`
                 if optional and self._check(TokenKind.LPAREN):
                     self._advance()
                     args, kwargs = self._parse_call_args()
@@ -1171,7 +1422,6 @@ class Parser:
         return expr
 
     def _is_arrow_params(self) -> bool:
-        """Check whether the `(` at current index is followed by matching `)` and `=>`."""
         if self._peek().kind != TokenKind.LPAREN:
             return False
         depth = 0
@@ -1198,6 +1448,9 @@ class Parser:
 
     def _primary(self):
         tok = self._peek()
+        if tok.kind == TokenKind.SIT_INLINE:
+            self._advance()
+            return self._parse_sit_inline_expr(tok)
         if tok.kind == TokenKind.STRING:
             self._advance()
             return Literal(tok.line, tok.column, "string", tok.value)
@@ -1263,10 +1516,9 @@ class Parser:
             self._expect(TokenKind.END, "'end'")
             return FuncExpr(tok.line, tok.column, params, body, return_type=ret_type)
 
-        # Single-parameter arrow lambda: `x => x * 2` or `x => do ... end`
         if tok.kind == TokenKind.IDENT and self._check_at(1, TokenKind.ARROW):
             self._advance()
-            self._advance()  # '=>'
+            self._advance()
             param = Param(tok.line, tok.column, tok.value)
             return FuncExpr(tok.line, tok.column, [param], self._parse_arrow_body())
 
@@ -1289,7 +1541,6 @@ class Parser:
             return RootExpr(tok.line, tok.column, None, inner)
 
         if tok.kind == TokenKind.LPAREN:
-            # Arrow lambda with parens: `() => ...`, `(a, b) => ...`, `(int a, int b = 1) => ...`
             if self._is_arrow_params():
                 params = self._parse_params()
                 self._expect(TokenKind.ARROW, "'=>'")
@@ -1320,7 +1571,7 @@ class Parser:
                 continue
             _, source, line, column = part
             inner_tokens = Lexer(source, self.filename, line, column).tokenize()
-            nested = Parser(inner_tokens, self.filename)
+            nested = Parser(inner_tokens, self.filename, sces_active=self._sces_active)
             nested._skip_separators()
             if nested._check(TokenKind.EOF):
                 raise OlitinError("expected code or an expression inside {}", line, column, self.filename)

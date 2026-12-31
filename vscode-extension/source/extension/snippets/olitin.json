@@ -207,5 +207,37 @@
       "(${1:x}) => ${2:x * 2}"
     ],
     "description": "Arrow lambda expression"
+  },
+  "Glide Animation": {
+    "prefix": "glide",
+    "body": [
+      "import glide",
+      "variable ${1:anim} = glide.create(${2:target}, {",
+      "\tduration = ${3:1.0},",
+      "\tstyle = glide.Style.${4:Quad},",
+      "\tdirection = glide.Direction.${5:OutIn},",
+      "\tonPlay = () => print(\"Playing\"),",
+      "\tonCancel = () => print(\"Cancelled\")",
+      "}, {",
+      "\t${6:x} = ${7:100.0}",
+      "})",
+      "${1:anim}.play()$0"
+    ],
+    "description": "Create and play a smooth glide animation"
+  },
+  "Rich Print": {
+    "prefix": "rprint",
+    "body": [
+      "richPrint(\"<b><font color=\\\"${1:#00FFAA}\\\">${2:Hello}</font></b>$0\")"
+    ],
+    "description": "HTML-style richPrint statement"
+  },
+  "Situational Comment (SCES)": {
+    "prefix": "sces",
+    "body": [
+      "@SCES",
+      "|?(${1:true}) ${2:print(\"safe\")}$0"
+    ],
+    "description": "Error-safe situational comment with @SCES"
   }
 }

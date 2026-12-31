@@ -31,10 +31,15 @@ class TokenKind(Enum):
     AT = auto()
     HASH = auto()
     ARROW = auto()             # =>
+    CHOICE = auto()            # -?-
     QMARK_QMARK = auto()       # ??
     QMARK_QMARK_EQUAL = auto() # ??=
     QMARK_DOT = auto()         # ?.
     QMARK_LBRACK = auto()      # ?[
+
+    # Situational comments
+    SIT_LINE = auto()          # |?(cond) body, |!(cond) body, |? body, |! body
+    SIT_INLINE = auto()        # |?(cond)> body <, |!(cond)> body <, |?> body <, |!> body <
 
     # Arithmetic & root operators
     PLUS = auto()
@@ -109,6 +114,7 @@ class TokenKind(Enum):
     SWITCH = auto()
     CASE = auto()
     DEFAULT = auto()
+    IMPORT = auto()
     PYIMPORT = auto()
     FROM = auto()
 

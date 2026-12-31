@@ -412,6 +412,13 @@ class SuperRef:
     parent_class: OlitinClass
 
 
+@dataclass(frozen=True)
+class NativeType:
+    """Built-in runtime type descriptor for custom type locking & isinstance() (e.g. Glide, Task)."""
+    name: str
+    value_kind: str
+
+
 @dataclass
 class PyObjectValue:
     obj: Any
@@ -518,7 +525,7 @@ def same_key(left: Value, right: Value) -> bool:
     if left.kind in (
         "table", "scope", "builtin", "function", "method", "static_method",
         "class", "instance", "struct", "enum", "enum_member",
-        "file", "iterator", "task", "super",
+        "file", "iterator", "task", "super", "glide", "native_type",
     ):
         return left.data is right.data
     if left.kind == "struct_instance":
@@ -552,7 +559,7 @@ def values_equal(left: Value, right: Value) -> bool:
     if left.kind in (
         "table", "scope", "builtin", "function", "method", "static_method",
         "class", "instance", "struct", "enum", "enum_member",
-        "file", "iterator", "task", "super",
+        "file", "iterator", "task", "super", "glide", "native_type",
     ):
         return left.data is right.data
     return left.data == right.data
@@ -713,6 +720,11 @@ def display(value: Value, seen: set[int] | None = None) -> str:
         t: TaskHandle = value.data
         state = "cancelled" if t.is_cancelled else ("done" if t.is_done else "running")
         return f"<task #{t.id} {t.name} ({state})>"
+    if value.kind == "glide":
+        g = value.data
+        return f"<Glide ({g.state}, {int(round(g.progress * 100))}%)>"
+    if value.kind == "native_type":
+        return f"<type {value.data.name}>"
     if value.kind == "pyobject":
         return str(value.data.obj)
     if value.kind == "file":

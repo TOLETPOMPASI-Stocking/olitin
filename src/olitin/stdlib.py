@@ -7,6 +7,7 @@ import re
 
 from olitin.errors import OlitinError
 from olitin.pybridge import olitin_to_py, py_to_olitin
+from olitin.rich import format_rich_text
 from olitin.values import (
     BoundMethod,
     BuiltinFunc,
@@ -16,6 +17,7 @@ from olitin.values import (
     FileHandle,
     IteratorValue,
     NULL,
+    NativeType,
     OlitinClass,
     OlitinEnum,
     OlitinInstance,
@@ -222,6 +224,9 @@ class StdLib:
     def install(self, builtins: dict[str, Value]) -> None:
         builtins["print"] = self._fn_val("print", self._b_print)
         builtins["input"] = self._fn_val("input", self._b_input)
+        builtins["richPrint"] = self._fn_val("richPrint", self._b_rich_print)
+        builtins["richInput"] = self._fn_val("richInput", self._b_rich_input)
+        builtins["richFormat"] = self._fn_val("richFormat", self._b_rich_format)
         builtins["wait"] = self._fn_val("wait", self._b_wait)
         builtins["type"] = self._fn_val("type", self._b_type)
         builtins["isinstance"] = self._fn_val("isinstance", self._b_isinstance)
@@ -268,6 +273,39 @@ class StdLib:
             line = line[:-1]
         return Value("string", line)
 
+    def _b_rich_format(self, args: list[Value], node) -> Value:
+        parts: list[str] = []
+        for a in args:
+            if a.kind == "void":
+                continue
+            raw = self.interp.stringify_value(a, node)
+            parts.append(format_rich_text(raw, NAMED_COLORS))
+        return Value("string", " ".join(parts))
+
+    def _b_rich_print(self, args: list[Value], node) -> Value:
+        parts: list[str] = []
+        for a in args:
+            if a.kind == "void":
+                continue
+            raw = self.interp.stringify_value(a, node)
+            parts.append(format_rich_text(raw, NAMED_COLORS))
+        print(" ".join(parts), file=self.interp.stdout)
+        return VOID
+
+    def _b_rich_input(self, args: list[Value], node) -> Value:
+        if len(args) > 1:
+            raise self._err("richInput() takes at most 1 argument", node)
+        if args and args[0].kind != "void":
+            raw = self.interp.stringify_value(args[0], node)
+            self.interp.stdout.write(format_rich_text(raw, NAMED_COLORS))
+            self.interp.stdout.flush()
+        line = self.interp.stdin.readline()
+        if line.endswith("\r\n"):
+            line = line[:-2]
+        elif line.endswith("\n"):
+            line = line[:-1]
+        return Value("string", line)
+
     def _b_wait(self, args: list[Value], node) -> Value:
         if len(args) != 1:
             raise self._err("wait() expects 1 number", node)
@@ -287,6 +325,8 @@ class StdLib:
             return Value("string", v.data.struct.name)
         if v.kind == "enum_member":
             return Value("string", v.data.enum.name)
+        if v.kind == "glide":
+            return Value("string", "Glide")
         return Value("string", v.kind)
 
     def _b_isinstance(self, args: list[Value], node) -> Value:
@@ -306,6 +346,8 @@ class StdLib:
             if obj.kind == "enum_member":
                 return TRUE if obj.data.enum is cls.data else FALSE
             return FALSE
+        if cls.kind == "native_type":
+            return TRUE if obj.kind == cls.data.value_kind else FALSE
         if cls.kind == "pyobject" and isinstance(cls.data.obj, type):
             py_obj = olitin_to_py(obj, self.interp, node)
             return TRUE if isinstance(py_obj, cls.data.obj) else FALSE
@@ -1288,6 +1330,8 @@ class StdLib:
                 return Value("string", target.data.struct.name)
             if target.kind == "enum_member":
                 return Value("string", target.data.enum.name)
+            if target.kind == "glide":
+                return Value("string", "Glide")
             return Value("string", target.kind)
         if prop == "len":
             return self._b_len([target], node)
@@ -1434,6 +1478,51 @@ class StdLib:
             raise self._err(f"'{si.struct.name}' struct has no field or method '{member}'", node)
 
         # TaskHandle convenient methods (`t.cancel()`, `t.wake()`, `t.join()`, `t.isCancelled`, etc.)
+        if target.kind == "glide":
+            anim = target.data
+            if member == "play":
+                def _g_play(args, n):
+                    anim.play()
+                    return VOID
+                return self._fn_val("Glide.play", _g_play)
+            if member == "pause":
+                def _g_pause(args, n):
+                    anim.pause()
+                    return VOID
+                return self._fn_val("Glide.pause", _g_pause)
+            if member == "resume":
+                def _g_resume(args, n):
+                    anim.resume()
+                    return VOID
+                return self._fn_val("Glide.resume", _g_resume)
+            if member == "cancel":
+                def _g_cancel(args, n):
+                    anim.cancel()
+                    return VOID
+                return self._fn_val("Glide.cancel", _g_cancel)
+            if member == "wait":
+                def _g_wait(args, n):
+                    anim.wait()
+                    return VOID
+                return self._fn_val("Glide.wait", _g_wait)
+            if member == "state":
+                return Value("string", anim.state)
+            if member == "progress":
+                return Value("float", float(anim.progress))
+            if member == "duration":
+                return Value("float", float(anim.duration))
+            if member == "isPlaying":
+                return TRUE if anim.state == "Playing" else FALSE
+            if member == "isPaused":
+                return TRUE if anim.state == "Paused" else FALSE
+            if member == "isCancelled":
+                return TRUE if anim.state == "Cancelled" else FALSE
+            if member == "isDone":
+                return TRUE if anim.state in ("Completed", "Cancelled") else FALSE
+            if member in AUTO_PROPS:
+                return self.eval_auto_prop(target, member, node)
+            raise self._err(f"Glide has no property or method '.{member}'", node)
+
         if target.kind == "task":
             h: TaskHandle = target.data
             if member == "cancel":

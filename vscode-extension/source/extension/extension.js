@@ -9,13 +9,16 @@ const KEYWORDS = [
   "if", "then", "else", "elseif", "switch", "case", "default", "end",
   "while", "do", "for", "in", "repeat", "until", "break", "continue",
   "try", "catch", "finally", "throw", "with", "as",
-  "return", "selfReturn", "delay", "pyimport", "from",
+  "return", "selfReturn", "delay", "import", "pyimport", "from",
   "true", "false", "null", "and", "or", "not"
 ];
 
 const BUILTINS = [
   ["print", "print(...values) — Print values to stdout"],
   ["input", "input(prompt?) — Read a line from stdin"],
+  ["richPrint", "richPrint(...values) — Print HTML/RichText formatted text to terminal"],
+  ["richInput", "richInput(prompt?) — Prompt with HTML/RichText formatting and read stdin"],
+  ["richFormat", "richFormat(...values) — Convert HTML/RichText markup to ANSI string"],
   ["wait", "wait(seconds) — Cancellable sleep (returns true if completed, false if woken)"],
   ["type", "type(value) — Return type or class name as string"],
   ["isinstance", "isinstance(obj, Class) — Check class inheritance"],
@@ -42,7 +45,20 @@ const TAGS = [
   ["Static", "Belongs to the class/struct itself rather than instances"],
   ["Protected", "Accessible only inside the declaring class and its subclasses"],
   ["Cache", "Memoize function/method return values by arguments"],
-  ["Deprecated", "Mark a function, method, class, struct, or enum as deprecated (shows strikethrough)"]
+  ["Deprecated", "Mark a function, method, class, struct, or enum as deprecated (shows strikethrough)"],
+  ["SituationalCommentErrorState", "Skip situational comments that throw runtime or syntax errors (@SCES)"],
+  ["SCES", "Short alias for @SituationalCommentErrorState (optional: @SCES(\"log\"))"],
+  ["NN", "Short alias for @NoNullable"],
+  ["NAC", "Short alias for @NoAssignCancel"],
+  ["NPC", "Short alias for @NoPrintCancel"],
+  ["NSRE", "Short alias for @NoSelfReturnEffect"],
+  ["Ovr", "Short alias for @Override"],
+  ["Fin", "Short alias for @Final"],
+  ["Abs", "Short alias for @Abstract"],
+  ["Stat", "Short alias for @Static"],
+  ["Prot", "Short alias for @Protected"],
+  ["Cch", "Short alias for @Cache"],
+  ["Dep", "Short alias for @Deprecated (shows strikethrough)"]
 ];
 
 const MEMBER_MAP = {
@@ -69,6 +85,7 @@ const MEMBER_MAP = {
   ],
   Color3: ["new", "fromRGB", "fromHSV", "fromHSL", "fromHex"],
   io: ["read", "write", "open"],
+  glide: ["create", "value", "eval", "lerp", "Style", "Direction", "Glide"],
   task: [
     "wait", "spawn", "delay", "runFile", "cancel", "wake", "cancelAll",
     "isCancelled", "isRunning", "isDone", "join", "current", "register", "get"
@@ -84,7 +101,11 @@ const CHAIN_PROPS = [
   ["len", "Get string or table length"],
   ["cancel()", "Cancel a task handle"],
   ["wake()", "Wake a waiting task early"],
-  ["join()", "Wait for a task handle to finish"]
+  ["join()", "Wait for a task handle to finish"],
+  ["play()", "Start or resume a Glide animation"],
+  ["pause()", "Pause a running Glide animation"],
+  ["resume()", "Resume a paused Glide animation"],
+  ["wait()", "Wait until a Glide animation finishes or is cancelled"]
 ];
 
 const COLOR_SCOPE_MAP = [
@@ -221,33 +242,95 @@ async function applyCustomHighlightColors() {
 }
 
 
-// --- Live @Deprecated strikethrough diagnostics (Roblox Studio / Luau style) ---
+// --- Live Olitin Diagnostics: @Deprecated/@Dep strikethrough, unused @SCES & misplaced @Tag warnings ---
 function scanDeprecatedSymbols(document, collection) {
   if (!document || document.languageId !== "olitin") {
     return;
   }
   const text = document.getText();
   const lines = text.split(/\r?\n/);
-  const deprecatedMap = new Map(); // name -> { reason, declLine, declStart, declEnd }
+  const deprecatedMap = new Map();
   const diagnostics = [];
 
   const tagLineRe = /^\s*@[A-Za-z_][A-Za-z0-9_]*(?:\s*\(\s*(?:"[^"]*"|'[^']*')\s*\))?\s*$/;
-  const depTagRe = /@Deprecated(?:\s*\(\s*(?:"([^"]*)"|'([^']*)')\s*\))?/;
-  const declRe = /^(?:\s*(?:local|global|l|g)\s+)?(?:(?:int|integer|float|string|str|bool|boolean|table|color|void|i|f|s|b|t)\s+)?(?:function|fn|class|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)/;
+  const depTagRe = /@(?:Deprecated|Dep)\b(?:\s*\(\s*(?:"([^"]*)"|'([^']*)')\s*\))?/;
+  const scesTagRe = /@(?:SituationalCommentErrorState|SCES)\b(?:\s*\(\s*(?:"[^"]*"|'[^']*')\s*\))?/;
+  const classOnlyTagRe = /@(Override|Ovr|Static|Stat|Protected|Prot)\b/;
+  const declRe = /^(?:\s*(?:local|global|l|g)\s+)?(?:(?:int|integer|float|string|str|bool|boolean|table|color|void|i|f|s|b|t|[A-Z][A-Za-z0-9_]*)\s+)?(?:function|fn|class|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)/;
+  const classOpenRe = /^\s*(?:(?:local|global|l|g)\s+)?(?:class|struct)\s+[A-Za-z_]/;
+  const blockOpenRe = /\b(?:if|while|for|repeat|switch|try|with|function|fn|class|struct|do)\b/;
+  const blockCloseRe = /^\s*(?:end|until)\b/;
 
-  let pendingDeprecated = null; // null or string reason
+  let pendingDeprecated = null;
+  let pendingSces = null;
+  let typeBlockDepth = 0;
+  const blockStack = [];
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const trimmed = line.trim();
 
-    if (trimmed === "" || trimmed.startsWith("|")) {
+    if (trimmed === "" || (trimmed.startsWith("|") && !trimmed.startsWith("|?") && !trimmed.startsWith("|!"))) {
       continue;
+    }
+
+    if (classOpenRe.test(line)) {
+      blockStack.push("type");
+      typeBlockDepth++;
+    } else if (blockCloseRe.test(line)) {
+      const popped = blockStack.pop();
+      if (popped === "type" && typeBlockDepth > 0) {
+        typeBlockDepth--;
+      }
+    } else if (blockOpenRe.test(line) && !/\bend\b/.test(line)) {
+      blockStack.push("other");
+    }
+
+    const coMatch = line.match(classOnlyTagRe);
+    if (coMatch && typeBlockDepth === 0) {
+      diagnostics.push(
+        new vscode.Diagnostic(
+          new vscode.Range(i, coMatch.index, i, coMatch.index + coMatch[0].length),
+          `@${coMatch[1]} can only be used inside a class or struct.`,
+          vscode.DiagnosticSeverity.Warning
+        )
+      );
+    }
+
+    const scesMatch = line.match(scesTagRe);
+    if (scesMatch) {
+      const afterSces = line.slice(scesMatch.index + scesMatch[0].length).trim();
+      if (afterSces !== "") {
+        if (!/\|[?!]/.test(afterSces)) {
+          diagnostics.push(
+            new vscode.Diagnostic(
+              new vscode.Range(i, scesMatch.index, i, scesMatch.index + scesMatch[0].length),
+              "Unused @SituationalCommentErrorState (@SCES): no situational comment (|? / |!) found on this statement.",
+              vscode.DiagnosticSeverity.Warning
+            )
+          );
+        }
+      } else {
+        pendingSces = { line: i, start: scesMatch.index, end: scesMatch.index + scesMatch[0].length };
+      }
+    } else if (pendingSces !== null) {
+      if (!tagLineRe.test(line)) {
+        if (!/\|[?!]/.test(line)) {
+          diagnostics.push(
+            new vscode.Diagnostic(
+              new vscode.Range(pendingSces.line, pendingSces.start, pendingSces.line, pendingSces.end),
+              "Unused @SituationalCommentErrorState (@SCES): no situational comment (|? / |!) found on the following statement.",
+              vscode.DiagnosticSeverity.Warning
+            )
+          );
+        }
+        pendingSces = null;
+      }
     }
 
     const depMatch = line.match(depTagRe);
     if (depMatch) {
       pendingDeprecated = depMatch[1] || depMatch[2] || "";
-      // Check if declaration is on the SAME line right after @Deprecated
       const afterTag = line.slice(depMatch.index + depMatch[0].length);
       const sameDecl = afterTag.match(declRe);
       if (sameDecl) {
@@ -268,7 +351,7 @@ function scanDeprecatedSymbols(document, collection) {
 
     if (pendingDeprecated !== null) {
       if (tagLineRe.test(line)) {
-        continue; // Another @Tag stacked between @Deprecated and declaration
+        continue;
       }
       const dm = line.match(declRe);
       if (dm) {
@@ -287,21 +370,29 @@ function scanDeprecatedSymbols(document, collection) {
     }
   }
 
+  if (pendingSces !== null) {
+    diagnostics.push(
+      new vscode.Diagnostic(
+        new vscode.Range(pendingSces.line, pendingSces.start, pendingSces.line, pendingSces.end),
+        "Unused @SituationalCommentErrorState (@SCES): no situational comment (|? / |!) found.",
+        vscode.DiagnosticSeverity.Warning
+      )
+    );
+  }
+
   if (deprecatedMap.size > 0) {
     const names = Array.from(deprecatedMap.keys()).map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
     const usageRe = new RegExp(`\\b(${names.join("|")})\\b`, "g");
     for (let i = 0; i < lines.length; i++) {
-      // Strip line comments for clean usage matching
       const rawLine = lines[i];
-      const commentIdx = rawLine.indexOf("|");
+      const commentIdx = rawLine.search(/\|(?![?!>])/);
       const codePart = commentIdx >= 0 ? rawLine.slice(0, commentIdx) : rawLine;
       let m;
       usageRe.lastIndex = 0;
       while ((m = usageRe.exec(codePart)) !== null) {
         const name = m[1];
         const info = deprecatedMap.get(name);
-        if (info.declLine === i) continue; // Already added at declaration
-        // Skip inside quotes roughly
+        if (info.declLine === i) continue;
         const before = codePart.slice(0, m.index);
         const dq = (before.match(/"/g) || []).length;
         const sq = (before.match(/'/g) || []).length;

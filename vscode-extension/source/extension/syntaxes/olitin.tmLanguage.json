@@ -41,13 +41,23 @@
     "comments": {
       "patterns": [
         {
+          "comment": "Inline situational comment opener |?(...)> or |!(...)>",
+          "match": "\\|[?!](?=\\(|>)",
+          "name": "keyword.control.situational.olitin"
+        },
+        {
+          "comment": "Line situational comment prefix |? or |!",
+          "match": "\\|[?!](?!>)",
+          "name": "keyword.control.situational.olitin"
+        },
+        {
           "name": "comment.block.olitin",
           "begin": "\\|>",
           "end": "<"
         },
         {
           "name": "comment.line.pipe.olitin",
-          "match": "\\|.*$"
+          "match": "\\|(?![?!>]).*$"
         }
       ]
     },
@@ -179,7 +189,7 @@
         },
         {
           "comment": "PyImport with optional local/global/l/g",
-          "match": "(?:^|(?<=;))\\s*\\b(local|global|l|g)\\s+(?=pyimport\\b|from\\b)",
+          "match": "(?:^|(?<=;))\\s*\\b(local|global|l|g)\\s+(?=import\\b|pyimport\\b|from\\b)",
           "captures": {
             "1": {
               "name": "storage.modifier.visibility.olitin"
@@ -188,7 +198,7 @@
         },
         {
           "comment": "Named function declaration with optional visibility (l/g), return type (i/f/s/b/t/void), function/fn, name, and typed parameters",
-          "begin": "(?:^|(?<=;))\\s*(?:\\b(local|global|l|g)\\s+)?(?:\\b(int|integer|float|string|str|bool|boolean|table|color|void|i|f|s|b|t)\\s+)?\\b(function|fn)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(\\()",
+          "begin": "(?:^|(?<=;))\\s*(?:\\b(local|global|l|g)\\s+)?(?:\\b(int|integer|float|string|str|bool|boolean|table|color|void|i|f|s|b|t|[A-Z][A-Za-z0-9_]*)\\s+)?\\b(function|fn)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(\\()",
           "beginCaptures": {
             "1": {
               "name": "storage.modifier.visibility.olitin"
@@ -246,7 +256,7 @@
         },
         {
           "comment": "Variable declaration supporting full and short forms (l c i v x = 10)",
-          "match": "(?:^|(?<=[;{]))\\s*(?:\\b(local|global|l|g)\\s+)?(?:\\b(const|c)\\s+)?(?:\\b(int|integer|float|string|str|bool|boolean|table|color|i|f|s|b|t)\\s+)?\\b(variable|v)\\s+(?=[A-Za-z_][A-Za-z0-9_]*)",
+          "match": "(?:^|(?<=[;{]))\\s*(?:\\b(local|global|l|g)\\s+)?(?:\\b(const|c)\\s+)?(?:\\b(int|integer|float|string|str|bool|boolean|table|color|i|f|s|b|t|[A-Z][A-Za-z0-9_]*)\\s+)?\\b(variable|v)\\s+(?=[A-Za-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": {
               "name": "storage.modifier.visibility.olitin"
@@ -277,7 +287,7 @@
         },
         {
           "comment": "Typed / const parameter with full or short forms (c i a = 5)",
-          "match": "(?:^|(?<=[,(]))\\s*(?:\\b(const|c)\\s+)?(?:\\b(int|integer|float|string|str|bool|boolean|table|color|i|f|s|b|t)\\s+)?(?:\\b(variable)\\s+)?([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:=|,|\\)|$))",
+          "match": "(?:^|(?<=[,(]))\\s*(?:\\b(const|c)\\s+)?(?:\\b(int|integer|float|string|str|bool|boolean|table|color|i|f|s|b|t|[A-Z][A-Za-z0-9_]*)\\s+)?(?:\\b(variable)\\s+)?([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:=|,|\\)|$))",
           "captures": {
             "1": {
               "name": "storage.modifier.const.olitin"
@@ -313,7 +323,7 @@
         },
         {
           "name": "keyword.control.olitin",
-          "match": "\\b(if|then|else|elseif|switch|case|default|end|while|do|for|in|repeat|until|break|continue|try|catch|finally|throw|with|as|delay|defer|pyimport|from)\\b"
+          "match": "\\b(if|then|else|elseif|switch|case|default|end|while|do|for|in|repeat|until|break|continue|try|catch|finally|throw|with|as|delay|defer|import|pyimport|from)\\b"
         },
         {
           "name": "storage.modifier.visibility.olitin",
@@ -361,11 +371,11 @@
       "patterns": [
         {
           "name": "support.function.builtin.olitin",
-          "match": "\\b(print|input|wait|type|isinstance|tostring|toint|tofloat|tobool|len|pairs|ipairs|range|error|require)\\b"
+          "match": "\\b(print|input|richPrint|richInput|richFormat|wait|type|isinstance|tostring|toint|tofloat|tobool|len|pairs|ipairs|range|error|require)\\b"
         },
         {
           "name": "support.class.library.olitin",
-          "match": "\\b(math|table|string|color|Color3|io|task)\\b"
+          "match": "\\b(math|table|string|color|Color3|io|task|glide|Glide)\\b"
         }
       ]
     },
@@ -389,7 +399,7 @@
         },
         {
           "name": "keyword.operator.olitin",
-          "match": "\\\\/=|\\\\/|=>|\\?\\?=|\\?\\?|\\?\\.|\\?\\[|==|!=|~=|<=|>=|\\*\\*=|//=|\\+=|-=|\\*=|/=|%=|\\*\\*|//|\\.\\.|[=+\\-*/%<>]"
+          "match": "-\\?-|\\\\/=|\\\\/|=>|\\?\\?=|\\?\\?|\\?\\.|\\?\\[|==|!=|~=|<=|>=|\\*\\*=|//=|\\+=|-=|\\*=|/=|%=|\\*\\*|//|\\.\\.|[=+\\-*/%<>]"
         }
       ]
     }

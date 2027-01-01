@@ -106,6 +106,11 @@ _ASSIGN_OPS = {
     TokenKind.PERCENT_EQUAL: "%=",
     TokenKind.STARSTAR_EQUAL: "**=",
     TokenKind.ROOT_EQUAL: "\\/=",
+    TokenKind.BIT_AND_EQUAL: "&=",
+    TokenKind.BIT_OR_EQUAL: "\\|=",
+    TokenKind.BIT_XOR_EQUAL: "^=",
+    TokenKind.LSHIFT_EQUAL: "<<=",
+    TokenKind.RSHIFT_EQUAL: ">>=",
     TokenKind.QMARK_QMARK_EQUAL: "??=",
 }
 
@@ -1261,24 +1266,77 @@ class Parser:
         return self._comparison()
 
     def _comparison(self):
-        left = self._concat()
+        left = self._bit_or()
         while True:
             tok = self._peek()
             if tok.kind in _COMP_OPS:
                 self._advance()
-                right = self._concat()
+                right = self._bit_or()
                 left = Binary(tok.line, tok.column, _COMP_OPS[tok.kind], left, right)
                 continue
             if tok.kind == TokenKind.IN:
                 self._advance()
-                right = self._concat()
+                right = self._bit_or()
                 left = Binary(tok.line, tok.column, "in", left, right)
                 continue
             if tok.kind == TokenKind.NOT and self._check_at(1, TokenKind.IN):
                 self._advance()
                 self._advance()
-                right = self._concat()
+                right = self._bit_or()
                 left = Binary(tok.line, tok.column, "not in", left, right)
+                continue
+            break
+        return left
+
+    def _bit_or(self):
+        left = self._bit_xor()
+        while True:
+            tok = self._peek()
+            if tok.kind == TokenKind.BIT_OR or (tok.kind == TokenKind.IDENT and tok.value == "bor"):
+                self._advance()
+                right = self._bit_xor()
+                left = Binary(tok.line, tok.column, "\\|", left, right)
+                continue
+            break
+        return left
+
+    def _bit_xor(self):
+        left = self._bit_and()
+        while True:
+            tok = self._peek()
+            if tok.kind == TokenKind.BIT_XOR or (tok.kind == TokenKind.IDENT and tok.value == "bxor"):
+                self._advance()
+                right = self._bit_and()
+                left = Binary(tok.line, tok.column, "^", left, right)
+                continue
+            break
+        return left
+
+    def _bit_and(self):
+        left = self._bit_shift()
+        while True:
+            tok = self._peek()
+            if tok.kind == TokenKind.BIT_AND or (tok.kind == TokenKind.IDENT and tok.value == "band"):
+                self._advance()
+                right = self._bit_shift()
+                left = Binary(tok.line, tok.column, "&", left, right)
+                continue
+            break
+        return left
+
+    def _bit_shift(self):
+        left = self._concat()
+        while True:
+            tok = self._peek()
+            if tok.kind == TokenKind.LSHIFT or (tok.kind == TokenKind.IDENT and tok.value == "lshift"):
+                self._advance()
+                right = self._concat()
+                left = Binary(tok.line, tok.column, "<<", left, right)
+                continue
+            if tok.kind == TokenKind.RSHIFT or (tok.kind == TokenKind.IDENT and tok.value == "rshift"):
+                self._advance()
+                right = self._concat()
+                left = Binary(tok.line, tok.column, ">>", left, right)
                 continue
             break
         return left
@@ -1321,10 +1379,21 @@ class Parser:
 
     def _unary(self):
         tok = self._peek()
-        if tok.kind in (TokenKind.PLUS, TokenKind.MINUS):
+        if tok.kind in (TokenKind.PLUS, TokenKind.MINUS, TokenKind.BIT_NOT):
             self._advance()
             expr = self._unary()
             return Unary(tok.line, tok.column, tok.value, expr)
+        if tok.kind == TokenKind.IDENT and tok.value == "bnot":
+            nxt = self._peek(1)
+            if nxt.kind not in (
+                TokenKind.EOF, TokenKind.NEWLINE, TokenKind.SEMICOLON,
+                TokenKind.COMMA, TokenKind.RPAREN, TokenKind.RBRACK,
+                TokenKind.RBRACE, TokenKind.DOT, TokenKind.QMARK_DOT,
+                TokenKind.EQUAL,
+            ):
+                self._advance()
+                expr = self._unary()
+                return Unary(tok.line, tok.column, "~", expr)
         return self._power()
 
     def _power(self):

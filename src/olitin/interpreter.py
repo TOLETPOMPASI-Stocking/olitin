@@ -490,6 +490,7 @@ class Interpreter:
         self._this_stack: list[tuple[object, object]] = []
         self._caller_class_stack: list[object] = []
         self._defer_stacks: list[list[tuple[list[Stmt], Scope]]] = []
+        self._call_stack: list[tuple[str, str | None, int, int]] = []
 
     @property
     def env(self) -> dict[str, Binding]:
@@ -1420,7 +1421,7 @@ class Interpreter:
                 except Exception as err:
                     raise OlitinError(f"Python attribute assignment failed: {err}", target.line, target.column, self.filename)
                 return
-            if container.kind in ("object3d","camera3d","scene3d","sound","weld","link","bone","mouse","texture","ui_element","ui_modifier","emitter2d","emitter3d"):
+            if container.kind in ("object3d","camera3d","scene3d","sound","weld","link","bone","mouse","touch","texture","ui_element","ui_modifier","emitter2d","emitter3d"):
                 from olitin.libs.space3d import assign_space3d_member
                 if assign_space3d_member(self, container, target.member, op, rhs, stmt, target): return
             if container.kind == "table":
@@ -1714,6 +1715,18 @@ class Interpreter:
                 except _SelfReturnSignal as sig:
                     return _PendingSelfReturn(sig.has_value, sig.values)
             return last_pending
+
+        if it_val.kind == "flow":
+            fl = it_val.data
+
+            def flow_gen():
+                while not fl.done:
+                    has_v, vals = fl.next_step()
+                    if not has_v:
+                        break
+                    yield vals if vals else [NULL]
+
+            return step_iter(flow_gen())
 
         if it_val.kind == "iterator":
             nxt_fn = it_val.data.next_fn
@@ -2059,6 +2072,8 @@ class Interpreter:
             if cache_key not in cache:
                 cache[cache_key] = lib_builder(self)
             mod_val = cache[cache_key]
+        elif stmt.module in self.builtins and self.builtins[stmt.module].kind == "table":
+            mod_val = self.builtins[stmt.module]
         else:
             mod_val = self.require_module(stmt.module, stmt)
 
@@ -2457,6 +2472,8 @@ class Interpreter:
 
         saved_scope = self.scope
         self.scope = call_scope
+        frame_label = f"{owner_class.name}.{fn.name}" if owner_class is not None else fn.name
+        self._call_stack.append((frame_label, self.filename, node.line, node.column))
         try:
             try:
                 self._run_stmts_in_current_scope(fn.body)
@@ -2465,7 +2482,12 @@ class Interpreter:
                 ret_vals = sig.values
             except _SelfReturnSignal as sig:
                 ret_vals = sig.values if sig.has_value else []
+            except OlitinError as err:
+                if not err.traceback_frames and self._call_stack:
+                    err.traceback_frames = list(self._call_stack)
+                raise
         finally:
+            self._call_stack.pop()
             if defer_list is not None:
                 self._defer_stacks.pop()
                 if defer_list:
@@ -2925,6 +2947,10 @@ class Interpreter:
 
     def _unary(self, op: str, value: Value, expr: Unary) -> Value:
         if op == "not": return FALSE if is_truthy(value) else TRUE
+        if op == "~":
+            if value.kind not in ("int", "float"):
+                raise OlitinError("'~' / 'bnot' expects an integer", expr.line, expr.column, self.filename)
+            return make_int((~int(value.data)) & 0xFFFFFFFF)
         if value.kind == "vec3": return value if op == "+" else Value("vec3", -value.data)
         if value.kind == "vec2": return value if op == "+" else Value("vec2", -value.data)
         if value.kind not in ("int", "float"):
@@ -3020,6 +3046,22 @@ class Interpreter:
         if op == "**":
             res = a ** b
             return make_int(int(res)) if both_int and b >= 0 else Value("float", float(res))
+        if op == "&":
+            return make_int((int(a) & int(b)) & 0xFFFFFFFF)
+        if op == "\\|":
+            return make_int((int(a) | int(b)) & 0xFFFFFFFF)
+        if op == "^":
+            return make_int((int(a) ^ int(b)) & 0xFFFFFFFF)
+        if op == "<<":
+            disp = int(b)
+            if disp < 0:
+                return make_int(0 if -disp >= 32 else ((int(a) & 0xFFFFFFFF) >> -disp))
+            return make_int(0 if disp >= 32 else (((int(a) & 0xFFFFFFFF) << disp) & 0xFFFFFFFF))
+        if op == ">>":
+            disp = int(b)
+            if disp < 0:
+                return make_int(0 if -disp >= 32 else (((int(a) & 0xFFFFFFFF) << -disp) & 0xFFFFFFFF))
+            return make_int(0 if disp >= 32 else ((int(a) & 0xFFFFFFFF) >> disp))
 
         raise OlitinError(f"unknown operator '{op}'", node.line, node.column, self.filename)
 

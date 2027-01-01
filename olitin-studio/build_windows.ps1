@@ -173,7 +173,7 @@ if ($Bundle) {
     }
 
     Write-Host "[OK] Standalone folder ready: $DistDir" -ForegroundColor Green
-    Write-Host "Next: Open ..\installer\OlitinStudioSetup.iss in Inno Setup and press Ctrl+F9 to build OlitinStudioSetup-0.5.61.exe!" -ForegroundColor Cyan
+    Write-Host "Next: Open ..\installer\OlitinStudioSetup.iss in Inno Setup and press Ctrl+F9 to build OlitinStudioSetup-0.5.7.exe!" -ForegroundColor Cyan
 } else {
     Write-Host "Run now:  & `"$OutExe`"" -ForegroundColor Gray
     Write-Host "Portable: .\build_windows.ps1 -Bundle" -ForegroundColor Gray

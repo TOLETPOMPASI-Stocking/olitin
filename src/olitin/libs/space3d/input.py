@@ -292,3 +292,220 @@ def raycast_scene(
         "normal": best_norm,
         "distance": best_t,
     }
+
+
+class TouchPoint:
+    """Single active finger touch point."""
+
+    def __init__(self, finger_id: int, pos: Vec2, started_at: float, over_ui: bool = False):
+        self.finger_id = int(finger_id)
+        self.position = pos
+        self.start_position = pos
+        self.delta = Vec2(0.0, 0.0)
+        self.started_at = float(started_at)
+        self.duration = 0.0
+        self.moved_distance = 0.0
+        self.long_press_fired = False
+        self.part_of_multi = False
+        self.over_ui = bool(over_ui)
+        self.ui_button = None
+
+
+class TouchState:
+    """Full mobile/Android multi-touch & gesture controller (`scene.touch`)."""
+
+    def __init__(self, scene):
+        self.scene = scene
+        self.enabled = True
+        self.simulate_with_mouse = False
+        self.long_press_time = 0.45
+        self.double_tap_time = 0.35
+        self.tap_max_time = 0.28
+        self.tap_max_move = 18.0
+
+        self.fingers: dict[int, TouchPoint] = {}
+        self._clock = 0.0
+        self._last_tap_time = -10.0
+        self._last_tap_pos: Vec2 | None = None
+        self._prev_pinch_dist: float | None = None
+        self._prev_two_center: Vec2 | None = None
+
+        self.on_touch_down = None
+        self.on_touch_move = None
+        self.on_touch_up = None
+        self.on_tap = None
+        self.on_double_tap = None
+        self.on_long_press = None
+        self.on_drag = None
+        self.on_pinch = None
+        self.on_two_finger_drag = None
+
+    @property
+    def count(self) -> int:
+        return len(self.fingers)
+
+    @property
+    def is_touching(self) -> bool:
+        return bool(self.fingers)
+
+    def _fire(self, cb, args: list) -> None:
+        if cb is None or getattr(cb, "kind", "null") in ("null", "void"):
+            return
+        interp = getattr(self.scene, "interp", None)
+        if interp is None:
+            return
+        from olitin.ast import Node
+        interp.call_value(cb, args, Node(1, 1))
+
+    def begin_frame(self) -> None:
+        for tp in self.fingers.values():
+            tp.delta = Vec2(0.0, 0.0)
+
+    def update(self, dt: float) -> None:
+        if not self.enabled:
+            return
+        from olitin.values import Value
+        self._clock += max(0.0, float(dt))
+        for tp in list(self.fingers.values()):
+            tp.duration += max(0.0, float(dt))
+            if (
+                not tp.long_press_fired
+                and not tp.over_ui
+                and tp.duration >= self.long_press_time
+                and tp.moved_distance <= self.tap_max_move
+                and len(self.fingers) == 1
+            ):
+                tp.long_press_fired = True
+                self._fire(self.on_long_press, [Value("vec2", tp.position)])
+
+    def _world_fingers(self) -> list[TouchPoint]:
+        return [tp for tp in self.fingers.values() if not tp.over_ui]
+
+    def _reset_two_finger_state(self) -> None:
+        wf = self._world_fingers()
+        if len(wf) >= 2:
+            for wtp in wf:
+                wtp.part_of_multi = True
+        if len(wf) == 2:
+            p0, p1 = wf[0].position, wf[1].position
+            self._prev_pinch_dist = p0.distance(p1)
+            self._prev_two_center = Vec2((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5)
+        else:
+            self._prev_pinch_dist = None
+            self._prev_two_center = None
+
+    def _hit_gui_element(self, x: float, y: float):
+        elems = self.scene.gui.all_visible_elements()
+        over_any = False
+        top_btn = None
+        for el in reversed(elems):
+            if el.kind == "BillboardGui":
+                continue
+            if el.contains_point(x, y):
+                if el.kind in ("TextButton", "ImageButton", "TextBox", "ScrollingFrame") or el.transparency < 0.99:
+                    over_any = True
+                if top_btn is None and el.kind in ("TextButton", "ImageButton"):
+                    top_btn = el
+        return over_any, top_btn
+
+    def record_down(self, finger_id: int, x: float, y: float) -> TouchPoint | None:
+        if not self.enabled:
+            return None
+        from olitin.values import Value, make_int
+        pos = Vec2(float(x), float(y))
+        over_ui, btn = self._hit_gui_element(pos.x, pos.y)
+        tp = TouchPoint(finger_id, pos, self._clock, over_ui=over_ui)
+        if btn is not None:
+            btn._pressed = True
+            btn._hovered = True
+            tp.ui_button = btn
+        self.fingers[int(finger_id)] = tp
+        self._reset_two_finger_state()
+        self._fire(self.on_touch_down, [make_int(tp.finger_id), Value("vec2", pos)])
+        return tp
+
+    def record_move(self, finger_id: int, x: float, y: float, dx: float | None = None, dy: float | None = None) -> TouchPoint | None:
+        if not self.enabled:
+            return None
+        from olitin.values import Value, make_int
+        fid = int(finger_id)
+        tp = self.fingers.get(fid)
+        new_pos = Vec2(float(x), float(y))
+        if tp is None:
+            return self.record_down(fid, x, y)
+        step = (new_pos - tp.position) if (dx is None or dy is None) else Vec2(float(dx), float(dy))
+        tp.delta = tp.delta + step
+        tp.moved_distance += step.length
+        tp.position = new_pos
+
+        self._fire(self.on_touch_move, [make_int(fid), Value("vec2", new_pos), Value("vec2", step)])
+
+        wf = self._world_fingers()
+        if not tp.over_ui:
+            if len(wf) == 1:
+                self._fire(self.on_drag, [make_int(fid), Value("vec2", new_pos), Value("vec2", step)])
+            elif len(wf) == 2:
+                p0, p1 = wf[0].position, wf[1].position
+                cur_dist = p0.distance(p1)
+                cur_center = Vec2((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5)
+                if self._prev_pinch_dist is not None and self._prev_pinch_dist > 1e-3:
+                    scale_delta = cur_dist - self._prev_pinch_dist
+                    if abs(scale_delta) > 0.01:
+                        self._fire(
+                            self.on_pinch,
+                            [Value("float", scale_delta), Value("vec2", cur_center), Value("float", cur_dist)],
+                        )
+                if self._prev_two_center is not None:
+                    cdelta = cur_center - self._prev_two_center
+                    if cdelta.length > 0.01:
+                        self._fire(
+                            self.on_two_finger_drag,
+                            [Value("vec2", cur_center), Value("vec2", cdelta)],
+                        )
+                self._prev_pinch_dist = cur_dist
+                self._prev_two_center = cur_center
+        return tp
+
+    def record_up(self, finger_id: int, x: float | None = None, y: float | None = None) -> TouchPoint | None:
+        if not self.enabled:
+            return None
+        from olitin.values import Value, make_int
+        fid = int(finger_id)
+        tp = self.fingers.pop(fid, None)
+        if tp is None:
+            return None
+        if x is not None and y is not None:
+            tp.position = Vec2(float(x), float(y))
+
+        if tp.ui_button is not None:
+            btn = tp.ui_button
+            was_pressed = btn._pressed
+            btn._pressed = False
+            btn._hovered = False
+            if was_pressed and btn.contains_point(tp.position.x, tp.position.y):
+                self.scene.gui._fire_cb(btn.on_click, [Value("ui_element", btn)])
+
+        self._reset_two_finger_state()
+        self._fire(self.on_touch_up, [make_int(fid), Value("vec2", tp.position)])
+
+        if (
+            not tp.over_ui
+            and not tp.part_of_multi
+            and not tp.long_press_fired
+            and tp.duration <= self.tap_max_time
+            and tp.moved_distance <= self.tap_max_move
+        ):
+            now = self._clock
+            if (
+                self._last_tap_pos is not None
+                and (now - self._last_tap_time) <= self.double_tap_time
+                and tp.position.distance(self._last_tap_pos) <= 32.0
+            ):
+                self._last_tap_time = -10.0
+                self._last_tap_pos = None
+                self._fire(self.on_double_tap, [Value("vec2", tp.position)])
+            else:
+                self._last_tap_time = now
+                self._last_tap_pos = tp.position
+                self._fire(self.on_tap, [Value("vec2", tp.position)])
+        return tp

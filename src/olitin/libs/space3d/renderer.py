@@ -227,21 +227,39 @@ def _handle_pygame_events(scene) -> None:
             if ev.button in (1, 2, 3):
                 b = m.record_down(ev.button)
                 scene._fire_mouse_down(b, m.position)
+                if b == "left" and scene.touch.simulate_with_mouse:
+                    scene.touch.record_down(0, m.position.x, m.position.y)
         elif ev.type == pygame.MOUSEBUTTONUP:
             if hasattr(ev, "pos") and m.behavior == "Default":
                 m.position = Vec2(float(ev.pos[0]), float(ev.pos[1]))
             if ev.button in (1, 2, 3):
                 b = m.record_up(ev.button)
                 scene._fire_mouse_up(b, m.position)
+                if b == "left" and scene.touch.simulate_with_mouse:
+                    scene.touch.record_up(0, m.position.x, m.position.y)
         elif ev.type == pygame.MOUSEWHEEL:
             m.wheel += float(ev.y)
             scene._fire_mouse_wheel(float(ev.y))
+        elif ev.type == getattr(pygame, "FINGERDOWN", -1):
+            scene.touch.record_down(ev.finger_id, float(ev.x) * scene.width, float(ev.y) * scene.height)
+        elif ev.type == getattr(pygame, "FINGERMOTION", -1):
+            scene.touch.record_move(
+                ev.finger_id,
+                float(ev.x) * scene.width,
+                float(ev.y) * scene.height,
+                float(ev.dx) * scene.width,
+                float(ev.dy) * scene.height,
+            )
+        elif ev.type == getattr(pygame, "FINGERUP", -1):
+            scene.touch.record_up(ev.finger_id, float(ev.x) * scene.width, float(ev.y) * scene.height)
         elif ev.type == pygame.MOUSEMOTION:
             if m.behavior in ("LockCenter", "LockCurrent"):
                 locked_motion_pos = (int(ev.pos[0]), int(ev.pos[1]))
             else:
                 m.record_motion(ev.pos[0], ev.pos[1], ev.rel[0], ev.rel[1])
                 scene._fire_mouse_move(m.position, Vec2(float(ev.rel[0]), float(ev.rel[1])))
+                if scene.touch.simulate_with_mouse and m.is_down("left"):
+                    scene.touch.record_move(0, m.position.x, m.position.y, float(ev.rel[0]), float(ev.rel[1]))
 
     if m.behavior in ("LockCenter", "LockCurrent"):
         if m.behavior == "LockCenter":
@@ -432,7 +450,7 @@ def project_scene_triangles(scene, width: int, height: int) -> list[dict]:
             to_cam = cam_pos - center
             dist_cam = to_cam.length
             view_dir = to_cam.normalize()
-            if alpha > 0.99 and face_n.dot(view_dir) < -0.05 and mesh.name != "Plane":
+            if scene.backface_culling and not obj.double_sided and alpha > 0.99 and face_n.dot(view_dir) < -0.05:
                 continue
             n = (world_vnorms[i0] + world_vnorms[i1] + world_vnorms[i2]).normalize() if world_vnorms is not None else face_n
             if n.length < 1e-5: n = face_n
@@ -1266,7 +1284,7 @@ def _run_opengl(scene, on_update_fn) -> None:
 
         # 1. Skybox
         if scene.skybox is not None:
-            ctx.depth_mask = False; ctx.disable(moderngl.DEPTH_TEST)
+            ctx.disable(moderngl.CULL_FACE); ctx.depth_mask = False; ctx.disable(moderngl.DEPTH_TEST)
             if scene.skybox.image is not None:
                 get_gl_tex(scene.skybox.image).use(0); sky_prog["u_has_img"].value = 1; sky_prog["u_sky_tex"].value = 0
             else:
@@ -1306,6 +1324,12 @@ def _run_opengl(scene, on_update_fn) -> None:
             mesh = obj.mesh
             if not mesh.vertices or not mesh.faces:
                 return
+            if scene.backface_culling and not obj.double_sided and obj.transparency <= 0.01:
+                ctx.enable(moderngl.CULL_FACE)
+                ctx.front_face = "cw"
+                ctx.cull_face = "back"
+            else:
+                ctx.disable(moderngl.CULL_FACE)
             rm = euler_to_matrix(obj.rotation); model = np.eye(4, dtype="f4"); sc = obj.scale
             for r in range(3):
                 model[r,0], model[r,1], model[r,2] = rm[r][0]*sc.x, rm[r][1]*sc.y, rm[r][2]*sc.z
@@ -1378,6 +1402,7 @@ def _run_opengl(scene, on_update_fn) -> None:
                     ctx.wireframe = bool(scene.wireframe)
                     _draw_gl_obj(payload)
                 else:
+                    ctx.disable(moderngl.CULL_FACE)
                     ctx.wireframe = False
                     em, wp, sz, col, alpha, rot_deg = payload
                     billboard_prog["u_center"].value = (wp.x, wp.y, wp.z)
@@ -1398,6 +1423,7 @@ def _run_opengl(scene, on_update_fn) -> None:
         # 3. 100% GPU-Native 2D GUI Pass (zero full-screen CPU->GPU upload -> locked 60+ FPS at 2K & 4K!)
         has_ui_emitters = any(em.render and em.is_ui_mode and em.particle_count > 0 for em in scene.emitters)
         if scene.gui.roots or has_ui_emitters:
+            ctx.disable(moderngl.CULL_FACE)
             ctx.wireframe = False
             ctx.depth_mask = False
             ctx.disable(moderngl.DEPTH_TEST)

@@ -1,10 +1,10 @@
-; Olitin Studio 0.5.61 Windows Installer Script for Inno Setup (https://jrsoftware.org/isinfo.php)
-; To build dist\OlitinStudioSetup-0.5.61.exe:
+; Olitin Studio 0.5.7 Windows Installer Script for Inno Setup (https://jrsoftware.org/isinfo.php)
+; To build dist\OlitinStudioSetup-0.5.7.exe:
 ;   1. In PowerShell inside Current\olitin-studio\, run:  .\build_windows.ps1 -Bundle
 ;   2. Open Current\installer\OlitinStudioSetup.iss in Inno Setup Compiler and press Ctrl+F9 (Compile).
 
 #define MyAppName "Olitin Studio"
-#define MyAppVersion "0.5.61"
+#define MyAppVersion "0.5.7"
 #define MyAppPublisher "Olitin Language Project (@baturai & Contributors)"
 #define MyAppExeName "olitin-studio.exe"
 

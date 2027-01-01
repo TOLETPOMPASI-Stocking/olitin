@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema/2011/design">
+<PackageManifest Version="0.5.7" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema/2011/design">
   <Metadata>
     <Identity Language="en-US" Id="olitin-language" Version="0.5.61" Publisher="olitin" />
     <DisplayName>Olitin Language Support</DisplayName>
-    <Description xml:space="preserve">Syntax highlighting (including short forms), customizable highlight colors, autocomplete, snippets, file icons, and Run/Stop buttons for Olitin (.oli, .olitin).</Description>
+    <Description xml:space="preserve">Official Olitin v0.5.7 language support: syntax highlighting, live diagnostics, bit32/bitwise ops, warn/richWarn/richError, tagger, decay, signal, chrono, json, fs, coroutine, flow, space3d (GUI, Particles, Multi-Touch, Backface Culling), glide, snippets, icons, and Run/Stop.</Description>
     <Tags>olitin,oli,language,syntax,colors,snippets,themes</Tags>
     <Categories>Programming Languages,Snippets,Themes</Categories>
     <GalleryFlags>Public</GalleryFlags>

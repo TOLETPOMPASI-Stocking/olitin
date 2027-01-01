@@ -19,6 +19,7 @@ from olitin.libs.space3d.gui import (
     UI_MODIFIER_TYPES,
 )
 from olitin.libs.space3d.input import (
+    TouchState,
     MouseState,
     VALID_MOUSE_BEHAVIORS,
     normalize_key_name,
@@ -56,12 +57,12 @@ EMITTER3D_TYPE = NativeType(name="ParticleEmitter3D", value_kind="emitter3d")
 
 ALL_SPACE3D_KINDS = (
     "vec3", "vec2", "mesh", "object3d", "camera3d", "scene3d", "texture",
-    "skybox", "sound", "weld", "link", "bone", "mouse", "gui",
+    "skybox", "sound", "weld", "link", "bone", "mouse", "touch", "gui",
     "ui_element", "ui_modifier", "emitter2d", "emitter3d",
 )
 WRITABLE_SPACE3D_KINDS = (
     "object3d", "camera3d", "scene3d", "sound", "weld", "link", "bone",
-    "mouse", "texture", "ui_element", "ui_modifier", "emitter2d", "emitter3d",
+    "mouse", "touch", "texture", "ui_element", "ui_modifier", "emitter2d", "emitter3d",
 )
 
 
@@ -79,6 +80,7 @@ class Scene3D:
         fullscreen: bool = False,
         resizable: bool = False,
         close_keybind: str | None = "Alt+F4",
+        backface_culling: bool = True,
     ):
         self.interp = interp
         self.width, self.height = max(64, int(width)), max(64, int(height))
@@ -96,6 +98,7 @@ class Scene3D:
 
         self.camera = Camera3D(scene=self)
         self.mouse = MouseState(self)
+        self.touch = TouchState(self)
         self.gui = GUIManager(self)
 
         self.objects: list[Object3D] = []
@@ -109,6 +112,7 @@ class Scene3D:
         self.sun_direction = Vec3(0.45, 0.85, -0.35).normalize()
         self.ambient_light = 0.25
         self.wireframe = False
+        self.backface_culling = bool(backface_culling)
 
         # Fog
         self.fog_enabled = False
@@ -143,6 +147,7 @@ class Scene3D:
         self._keys_pressed.clear()
         self._keys_released.clear()
         self.mouse.begin_frame()
+        self.touch.begin_frame()
 
     def _fire_cb(self, cb, args: list[Value]) -> None:
         if cb is None or cb.kind in ("null", "void") or self.interp is None:
@@ -313,6 +318,7 @@ def _build_object_from_opts(mesh: Mesh, opts_val: Value | None, scene: Scene3D |
         if (v := _tbl_get(tbl, "render")).kind != "null": kwargs["render"] = is_truthy(v)
         elif (v := _tbl_get(tbl, "focus")).kind != "null": kwargs["render"] = is_truthy(v)
         if (v := _tbl_get(tbl, "unfocusOnHide")).kind != "null": kwargs["unfocus_on_hide"] = is_truthy(v)
+        if (v := _tbl_get(tbl, "doubleSided")).kind != "null": kwargs["double_sided"] = is_truthy(v)
     try:
         return Object3D(mesh, **kwargs)
     except ValueError as err:
@@ -717,11 +723,11 @@ def build_space3d_module(interp) -> Value:
     # Scene constructor
     def _scene_ctor(args, node):
         w, h, title, backend, fps, max_f = 800, 600, "Olitin space3d", "auto", 60, 0
-        fs, resz, ckb = False, False, "Alt+F4"
+        fs, resz, ckb, bfc = False, False, "Alt+F4", True
         icon_val = None
 
         def read_opts(t: Table):
-            nonlocal w, h, title, backend, fps, max_f, fs, resz, ckb, icon_val
+            nonlocal w, h, title, backend, fps, max_f, fs, resz, ckb, bfc, icon_val
             if (v := _tbl_get(t, "width")).kind in ("int", "float"): w = int(v.data)
             if (v := _tbl_get(t, "height")).kind in ("int", "float"): h = int(v.data)
             if (v := _tbl_get(t, "title")).kind == "string": title = v.data
@@ -736,6 +742,7 @@ def build_space3d_module(interp) -> Value:
                 if any(k.kind == "string" and k.data == "closeKeybind" for k, _ in t.entries):
                     ckb = None
             if (v := _tbl_get(t, "icon")).kind != "null": icon_val = v
+            if (v := _tbl_get(t, "backfaceCulling")).kind != "null": bfc = is_truthy(v)
 
         if len(args) == 1 and first_value(args[0]).kind == "table":
             read_opts(first_value(args[0]).data)
@@ -748,7 +755,7 @@ def build_space3d_module(interp) -> Value:
                 if a3.kind == "string": backend = a3.data
                 elif a3.kind == "table": read_opts(a3.data)
 
-        sc = Scene3D(interp, width=w, height=h, title=title, backend=backend, target_fps=fps, max_frames=max_f, fullscreen=fs, resizable=resz, close_keybind=ckb)
+        sc = Scene3D(interp, width=w, height=h, title=title, backend=backend, target_fps=fps, max_frames=max_f, fullscreen=fs, resizable=resz, close_keybind=ckb, backface_culling=bfc)
         if icon_val is not None:
             _apply_scene_icon_val(sc, icon_val, interp, node)
         return Value("scene3d", sc)
@@ -833,6 +840,59 @@ def resolve_space3d_member(stdlib, target: Value, member: str, node) -> Value | 
         if member == "hasFaces": return TRUE if sb.faces else FALSE
         return None
 
+    if kind == "touch":
+        ts: TouchState = target.data
+        if member == "count": return make_int(ts.count)
+        if member == "isTouching": return TRUE if ts.is_touching else FALSE
+        if member == "enabled": return TRUE if ts.enabled else FALSE
+        if member == "simulateWithMouse": return TRUE if ts.simulate_with_mouse else FALSE
+        if member == "longPressTime": return Value("float", ts.long_press_time)
+        if member == "doubleTapTime": return Value("float", ts.double_tap_time)
+        if member == "fingers":
+            ft = Table()
+            for idx, tp in enumerate(ts.fingers.values(), start=1):
+                row = Table()
+                row.set(Value("string", "id"), make_int(tp.finger_id))
+                row.set(Value("string", "position"), Value("vec2", tp.position))
+                row.set(Value("string", "startPosition"), Value("vec2", tp.start_position))
+                row.set(Value("string", "delta"), Value("vec2", tp.delta))
+                row.set(Value("string", "duration"), Value("float", tp.duration))
+                row.set(Value("string", "overUI"), TRUE if tp.over_ui else FALSE)
+                ft.set(make_int(idx), Value("table", row))
+            return Value("table", ft)
+        if member == "recordDown":
+            def _tdown(a, n):
+                if len(a) < 2: raise stdlib._err("touch.recordDown() expects (fingerId, pos) or (fingerId, x, y)", n)
+                fid = int(_num_arg(a[0], "fingerId", interp, n))
+                v1 = first_value(a[1])
+                if v1.kind == "vec2": ts.record_down(fid, v1.data.x, v1.data.y)
+                else: ts.record_down(fid, _num_arg(a[1], "x", interp, n), _num_arg(a[2], "y", interp, n))
+                return VOID
+            return stdlib._fn_val("Touch.recordDown", _tdown)
+        if member == "recordMove":
+            def _tmove(a, n):
+                if len(a) < 2: raise stdlib._err("touch.recordMove() expects (fingerId, pos) or (fingerId, x, y)", n)
+                fid = int(_num_arg(a[0], "fingerId", interp, n))
+                v1 = first_value(a[1])
+                if v1.kind == "vec2": ts.record_move(fid, v1.data.x, v1.data.y)
+                else: ts.record_move(fid, _num_arg(a[1], "x", interp, n), _num_arg(a[2], "y", interp, n))
+                return VOID
+            return stdlib._fn_val("Touch.recordMove", _tmove)
+        if member == "recordUp":
+            def _tup(a, n):
+                if not a: raise stdlib._err("touch.recordUp() expects (fingerId [, pos])", n)
+                fid = int(_num_arg(a[0], "fingerId", interp, n))
+                if len(a) >= 2:
+                    v1 = first_value(a[1])
+                    if v1.kind == "vec2": ts.record_up(fid, v1.data.x, v1.data.y)
+                    elif len(a) >= 3: ts.record_up(fid, _num_arg(a[1], "x", interp, n), _num_arg(a[2], "y", interp, n))
+                    else: ts.record_up(fid)
+                else:
+                    ts.record_up(fid)
+                return VOID
+            return stdlib._fn_val("Touch.recordUp", _tup)
+        return None
+
     if kind == "mouse":
         ms: MouseState = target.data
         if member == "position": return Value("vec2", ms.position)
@@ -878,6 +938,22 @@ def resolve_space3d_member(stdlib, target: Value, member: str, node) -> Value | 
                     gm.scene.add_emitter(v.data); return v
                 raise stdlib._err("gui.add() expects a UIElement or ParticleEmitter", n)
             return stdlib._fn_val("GUI.add", _g_add)
+        if member == "destroy":
+            from olitin.runtime_services import destroy_olitin_value
+            return stdlib._fn_val("UIElement.destroy", lambda a, n: (destroy_olitin_value(target, interp=interp), VOID)[1])
+        if member == "addTag":
+            return stdlib._fn_val("UIElement.addTag", lambda a, n: TRUE if stdlib._get_tagger().add(target, stdlib._str(a[0], "addTag()", n), interp=interp, node=n) else FALSE)
+        if member == "removeTag":
+            return stdlib._fn_val("UIElement.removeTag", lambda a, n: TRUE if stdlib._get_tagger().remove(target, stdlib._str(a[0], "removeTag()", n), interp=interp, node=n) else FALSE)
+        if member == "hasTag":
+            return stdlib._fn_val("UIElement.hasTag", lambda a, n: TRUE if stdlib._get_tagger().has(target, stdlib._str(a[0], "hasTag()", n)) else FALSE)
+        if member == "getTags":
+            def _ugt(a, n):
+                rt = Table()
+                for idx, tg in enumerate(stdlib._get_tagger().get_tags(target), start=1):
+                    rt.set(make_int(idx), Value("string", tg))
+                return Value("table", rt)
+            return stdlib._fn_val("UIElement.getTags", _ugt)
         if member == "remove": return stdlib._fn_val("GUI.remove", lambda a, n: (gm.remove(first_value(a[0]).data), VOID)[1])
         if member == "clear": return stdlib._fn_val("GUI.clear", lambda a, n: (gm.clear(), VOID)[1])
         if member == "count": return make_int(len(gm.roots))
@@ -1043,6 +1119,23 @@ def resolve_space3d_member(stdlib, target: Value, member: str, node) -> Value | 
         if member == "visible": return TRUE if obj.visible else FALSE
         if member in ("render", "focus"): return TRUE if obj.render else FALSE
         if member == "unfocusOnHide": return TRUE if obj.unfocus_on_hide else FALSE
+        if member == "doubleSided": return TRUE if obj.double_sided else FALSE
+        if member == "destroy":
+            from olitin.runtime_services import destroy_olitin_value
+            return stdlib._fn_val("Object3D.destroy", lambda a, n: (destroy_olitin_value(target, interp=interp), VOID)[1])
+        if member == "addTag":
+            return stdlib._fn_val("Object3D.addTag", lambda a, n: TRUE if stdlib._get_tagger().add(target, stdlib._str(a[0], "addTag()", n), interp=interp, node=n) else FALSE)
+        if member == "removeTag":
+            return stdlib._fn_val("Object3D.removeTag", lambda a, n: TRUE if stdlib._get_tagger().remove(target, stdlib._str(a[0], "removeTag()", n), interp=interp, node=n) else FALSE)
+        if member == "hasTag":
+            return stdlib._fn_val("Object3D.hasTag", lambda a, n: TRUE if stdlib._get_tagger().has(target, stdlib._str(a[0], "hasTag()", n)) else FALSE)
+        if member == "getTags":
+            def _ogt(a, n):
+                rt = Table()
+                for idx, tg in enumerate(stdlib._get_tagger().get_tags(target), start=1):
+                    rt.set(make_int(idx), Value("string", tg))
+                return Value("table", rt)
+            return stdlib._fn_val("Object3D.getTags", _ogt)
         if member == "mesh": return Value("mesh", obj.mesh)
         if member == "bones":
             t = Table()
@@ -1164,6 +1257,13 @@ def resolve_space3d_member(stdlib, target: Value, member: str, node) -> Value | 
         sc: Scene3D = target.data
         if member == "camera": return Value("camera3d", sc.camera)
         if member == "mouse": return Value("mouse", sc.mouse)
+        if member == "touch": return Value("touch", sc.touch)
+        if member == "backfaceCulling": return TRUE if sc.backface_culling else FALSE
+        if member == "objects":
+            ot = Table()
+            for idx, ob in enumerate(sc.objects, start=1):
+                ot.set(make_int(idx), Value("object3d", ob))
+            return Value("table", ot)
         if member == "gui": return Value("gui", sc.gui)
         if member == "width": return make_int(sc.width)
         if member == "height": return make_int(sc.height)
@@ -1305,6 +1405,24 @@ def assign_space3d_member(interp, container: Value, member: str, op: str, rhs: V
             new_val = interp._apply_compound(op, cur, rhs, stmt)
     else:
         new_val = rhs
+
+    if kind == "touch":
+        ts: TouchState = container.data
+        if member == "enabled": ts.enabled = is_truthy(new_val)
+        elif member == "simulateWithMouse": ts.simulate_with_mouse = is_truthy(new_val)
+        elif member == "longPressTime" and new_val.kind in ("int", "float"): ts.long_press_time = max(0.05, float(new_val.data))
+        elif member == "doubleTapTime" and new_val.kind in ("int", "float"): ts.double_tap_time = max(0.05, float(new_val.data))
+        elif member == "onTouchDown": ts.on_touch_down = new_val
+        elif member == "onTouchMove": ts.on_touch_move = new_val
+        elif member == "onTouchUp": ts.on_touch_up = new_val
+        elif member == "onTap": ts.on_tap = new_val
+        elif member == "onDoubleTap": ts.on_double_tap = new_val
+        elif member == "onLongPress": ts.on_long_press = new_val
+        elif member == "onDrag": ts.on_drag = new_val
+        elif member == "onPinch": ts.on_pinch = new_val
+        elif member == "onTwoFingerDrag": ts.on_two_finger_drag = new_val
+        else: raise OlitinError(f"cannot assign '.{member}' on Touch", target.line, target.column, interp.filename)
+        return True
 
     if kind == "mouse":
         ms: MouseState = container.data
@@ -1454,6 +1572,7 @@ def assign_space3d_member(interp, container: Value, member: str, op: str, rhs: V
         elif member == "visible": obj.visible = is_truthy(new_val)
         elif member in ("render", "focus"): obj.render = is_truthy(new_val)
         elif member == "unfocusOnHide": obj.unfocus_on_hide = is_truthy(new_val)
+        elif member == "doubleSided": obj.double_sided = is_truthy(new_val)
         else: raise OlitinError(f"cannot assign '.{member}' on Object3D with {new_val.kind}", target.line, target.column, interp.filename)
         return True
 
@@ -1481,6 +1600,7 @@ def assign_space3d_member(interp, container: Value, member: str, op: str, rhs: V
         elif member == "ambientLight" and new_val.kind in ("int", "float"): sc.ambient_light = max(0.0, min(1.0, float(new_val.data)))
         elif member == "sunDirection" and new_val.kind == "vec3": sc.sun_direction = new_val.data.normalize()
         elif member == "wireframe": sc.wireframe = is_truthy(new_val)
+        elif member == "backfaceCulling": sc.backface_culling = is_truthy(new_val)
         elif member == "title" and new_val.kind == "string": sc.title = new_val.data
         elif member == "icon": _apply_scene_icon_val(sc, new_val, interp, target)
         elif member == "fullscreen":

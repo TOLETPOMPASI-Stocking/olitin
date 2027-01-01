@@ -51,6 +51,14 @@ class TokenKind(Enum):
     STARSTAR = auto()
     ROOT = auto()  # \/
 
+    # Bitwise operators
+    BIT_AND = auto()       # &
+    BIT_OR = auto()        # \|
+    BIT_XOR = auto()       # ^
+    BIT_NOT = auto()       # ~
+    LSHIFT = auto()        # <<
+    RSHIFT = auto()        # >>
+
     # Assignment operators
     EQUAL = auto()
     PLUS_EQUAL = auto()
@@ -61,6 +69,11 @@ class TokenKind(Enum):
     PERCENT_EQUAL = auto()
     STARSTAR_EQUAL = auto()
     ROOT_EQUAL = auto()  # \/=
+    BIT_AND_EQUAL = auto()   # &=
+    BIT_OR_EQUAL = auto()    # \|=
+    BIT_XOR_EQUAL = auto()   # ^=
+    LSHIFT_EQUAL = auto()    # <<=
+    RSHIFT_EQUAL = auto()    # >>=
 
     # Comparison operators
     EQEQ = auto()

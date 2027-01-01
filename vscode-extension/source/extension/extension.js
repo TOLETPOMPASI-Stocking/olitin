@@ -12,7 +12,8 @@ const KEYWORDS = [
   "while", "do", "for", "in", "repeat", "until", "break", "continue",
   "try", "catch", "finally", "throw", "with", "as",
   "return", "selfReturn", "delay", "import", "pyimport", "from",
-  "true", "false", "null", "and", "or", "not"
+  "true", "false", "null", "and", "or", "not",
+  "band", "bor", "bxor", "bnot", "lshift", "rshift"
 ];
 
 const BUILTINS = [
@@ -33,7 +34,11 @@ const BUILTINS = [
   ["ipairs", "ipairs(tbl) — Iterate 1-based sequential items"],
   ["range", "range(stop) / range(start, stop, step?) — Integer iterator"],
   ["require", "require(modulePath) — Import another .oli/.olitin module"],
-  ["error", "error(message) — Throw an Olitin runtime error"]
+  ["error", "error(message) — Throw an Olitin runtime error"],
+  ["richError", "richError(...values) — Throw a custom-colored RichText error (catchable with try/catch)"],
+  ["warn", "warn(...values) — Print a yellow [WARN] warning to stderr without stopping execution"],
+  ["richWarn", "richWarn(...values) — Print a RichText-styled [WARN] warning to stderr"],
+  ["assert", "assert(condition, message?) — Raise an error (supports RichText) if condition is falsy"]
 ];
 
 const TAGS = [
@@ -86,7 +91,7 @@ const MEMBER_MAP = {
     "new", "rgb", "hsv", "hsl", "hex", "set", "bg", "reset", "paint"
   ],
   Color3: ["new", "fromRGB", "fromHSV", "fromHSL", "fromHex"],
-  io: ["read", "write", "open"],
+  io: ["read", "richRead", "write", "richWrite", "open"],
   glide: ["create", "value", "eval", "lerp", "Style", "Direction", "Glide"],
   space3d: ["Scene", "Mesh", "Vec3", "Vec2", "Material", "MouseBehavior", "Texture", "Skybox", "Sound", "playSound", "weld", "link", "Object3D", "Camera", "Weld", "Link", "Bone", "Frame", "TextLabel", "TextButton", "ImageLabel", "ImageButton", "ProgressBar", "TextBox", "ScrollingFrame", "BillboardGui", "UIListLayout", "UIGridLayout", "UICorner", "UIStroke", "UIShadow", "UIPadding", "UIGradient", "UIScale", "UIAspectRatioConstraint", "ParticleEmitter2D", "ParticleEmitter3D", "backend"],
   MouseBehavior: ["Default", "LockCenter", "LockCurrent"],
@@ -94,8 +99,35 @@ const MEMBER_MAP = {
   Material: ["None", "Smooth", "Neon", "Shiny", "Straight", "Glass", "Metal"],
   Texture: ["load", "solid", "checker", "animated"],
   task: [
-    "wait", "spawn", "delay", "runFile", "cancel", "wake", "cancelAll",
+    "wait", "spawn", "defer", "delay", "runFile", "cancel", "wake", "cancelAll",
     "isCancelled", "isRunning", "isDone", "join", "current", "register", "get"
+  ],
+  bit32: [
+    "band", "bor", "bxor", "bnot", "btest", "lshift", "rshift",
+    "arshift", "lrotate", "rrotate", "extract", "replace", "countlz", "countrz"
+  ],
+  chrono: [
+    "now", "clock", "ms", "since", "date", "format", "parts", "sleep", "measure"
+  ],
+  json: ["encode", "decode", "tryDecode"],
+  fs: [
+    "exists", "isFile", "isDir", "readText", "writeText", "richWriteText",
+    "appendText", "mkdir", "remove", "rename", "copy", "listDir",
+    "cwd", "join", "basename", "dirname", "ext", "abspath", "size"
+  ],
+  tagger: [
+    "add", "remove", "has", "get", "getTags", "clear", "allTags", "onAdded", "onRemoved"
+  ],
+  decay: ["after", "addItem", "cancel", "remaining", "count", "clear"],
+  signal: ["new"],
+  coroutine: [
+    "create", "resume", "yield", "status", "wrap", "running", "isyieldable", "close"
+  ],
+  flow: ["create", "yield", "from", "range"],
+  touch: [
+    "count", "isTouching", "fingers", "enabled", "simulateWithMouse",
+    "longPressTime", "doubleTapTime", "onTouchDown", "onTouchMove", "onTouchUp",
+    "onTap", "onDoubleTap", "onLongPress", "onDrag", "onPinch", "onTwoFingerDrag"
   ]
 };
 
@@ -123,7 +155,25 @@ const CHAIN_PROPS = [
   ["maximize()", "Maximize the 3D window cleanly without breaking OpenGL"],
   ["restore()", "Restore the 3D window from maximized/fullscreen to windowed size"],
   ["maximized", "Boolean indicating whether the 3D window is maximized"],
-  ["fullscreen", "Toggle borderless desktop fullscreen live (true / false)"]
+  ["fullscreen", "Toggle borderless desktop fullscreen live (true / false)"],
+  ["backfaceCulling", "Render only camera-facing polygons (true by default)"],
+  ["doubleSided", "Render both sides of a 3D mesh (auto true for Plane & Glass)"],
+  ["touch", "Mobile / Android multi-touch & gesture controller on Scene"],
+  ["objects", "Table of all Object3D instances currently in the Scene"],
+  ["addTag()", "Attach an ObjectTag (tagger) to this Object3D or UIElement"],
+  ["removeTag()", "Remove an ObjectTag from this Object3D or UIElement"],
+  ["hasTag()", "Check whether this Object3D or UIElement has an ObjectTag"],
+  ["getTags()", "Return a table of all ObjectTags on this object"],
+  ["destroy()", "Safely remove this Object3D or UIElement and clear its tags"],
+  ["richWrite()", "Write RichText-formatted ANSI text to an open file handle"],
+  ["connect()", "Connect a listener callback to a Signal"],
+  ["once()", "Connect a one-shot listener callback to a Signal"],
+  ["fire()", "Fire a Signal with arguments to all connected listeners"],
+  ["disconnect()", "Disconnect a SignalConnection"],
+  ["next()", "Advance a flow generator to its next yielded value"],
+  ["reset()", "Reset a flow generator back to the beginning"],
+  ["take()", "Take up to N values from a flow generator as a table"],
+  ["collect()", "Collect remaining values from a flow generator into a table"]
 ];
 
 const COLOR_SCOPE_MAP = [

@@ -1,8 +1,8 @@
 {
   "name": "olitin-language",
   "displayName": "Olitin Language Support",
-  "description": "Live red syntax error diagnostics, @Deprecated/@Dep strikethrough, @SCES & tag warnings, space3d (GUI, Particles, Mouse, Metal) & glide autocomplete, customizable colors, snippets, file icons, and Run/Stop buttons for Olitin (.oli, .olitin).",
-  "version": "0.5.61",
+  "description": "Official Olitin v0.5.7 language support: live syntax error diagnostics, @Deprecated strikethrough, full bitwise (&, \\|, ^, ~, <<, >>, band/bor/bxor/bnot/lshift/rshift), bit32, warn/richWarn/richError/assert, io.richWrite/richRead, chrono, json, fs, tagger, decay, signal, coroutine, flow, space3d (GUI, Particles, Backface Culling, Multi-Touch, Live Window API), glide, customizable colors, snippets, icons, and Run/Stop.",
+  "version": "0.5.7",
   "publisher": "olitin",
   "icon": "images/olitin_icon_128.png",
   "license": "MIT",

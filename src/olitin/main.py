@@ -155,7 +155,10 @@ def run_file(path: str, show: bool) -> int:
         print("\n[Olitin] Execution stopped.", file=sys.stderr)
         return 130
     except OlitinError as error:
-        print(error, file=sys.stderr)
+        if getattr(error, "is_rich", False):
+            print(str(error), file=sys.stderr)
+        else:
+            print(f"\033[31m{error}\033[0m" if hasattr(sys.stderr, "isatty") and sys.stderr.isatty() else str(error), file=sys.stderr)
         return 1
     if show:
         for line in result.lines():

@@ -186,7 +186,7 @@ def make_pyramid(size: float = 1.0, height: float | None = None) -> Mesh:
     hh = (size if height is None else height) * 0.5
     verts = [Vec3(-hs, -hh, -hs), Vec3(hs, -hh, -hs), Vec3(hs, -hh, hs), Vec3(-hs, -hh, hs), Vec3(0.0, hh, 0.0)]
     uvs = [Vec2(0.0, 0.0), Vec2(1.0, 0.0), Vec2(1.0, 1.0), Vec2(0.0, 1.0), Vec2(0.5, 1.0)]
-    faces = [(0, 2, 1), (0, 3, 2), (3, 4, 2), (2, 4, 1), (1, 4, 0), (0, 4, 3)]
+    faces = [(0, 1, 2), (0, 2, 3), (3, 2, 4), (2, 1, 4), (1, 0, 4), (0, 3, 4)]
     return Mesh(name="Pyramid", vertices=verts, faces=faces, uvs=uvs, face_uvs=list(faces))
 
 
@@ -239,7 +239,7 @@ def make_cylinder(radius: float = 0.5, height: float = 1.0, segments: int = 16) 
     for i in range(segments):
         t0 = 2 + i * 2
         b0, t1, b1 = t0 + 1, t0 + 2, t0 + 3
-        faces.extend([(t0, b0, b1), (t0, b1, t1), (0, t0, t1), (1, b1, b0)])
+        faces.extend([(t0, b1, b0), (t0, t1, b1), (0, t1, t0), (1, b0, b1)])
     return Mesh(name="Cylinder", vertices=verts, faces=faces, uvs=uvs, face_uvs=list(faces))
 
 

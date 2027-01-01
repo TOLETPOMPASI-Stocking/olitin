@@ -259,5 +259,55 @@
       "end)"
     ],
     "description": "Create a space3d 3D scene with a rotating cube"
+  },
+  "Rich Warning": {
+    "prefix": "rwarn",
+    "body": [
+      "richWarn(\"<color='${1:yellow}'>[${2:SV1}]</color> ${3:Warning message}\")"
+    ],
+    "description": "Print a RichText warning to stderr"
+  },
+  "Rich Error": {
+    "prefix": "rerr",
+    "body": [
+      "richError(\"<color='${1:purple}'><b>[${2:SV3}]</b></color> ${3:Critical error}\")"
+    ],
+    "description": "Throw a custom-colored RichText error (catchable with try/catch)"
+  },
+  "Flow Generator": {
+    "prefix": "flow",
+    "body": [
+      "variable ${1:seq} = flow.create((emit) => do",
+      "\tfor ${2:i} = 1, ${3:5} do",
+      "\t\temit(${2:i})",
+      "\tend",
+      "end)"
+    ],
+    "description": "Create a reusable for-in iterable flow generator"
+  },
+  "Signal Event": {
+    "prefix": "signal",
+    "body": [
+      "variable ${1:onEvent} = signal.new(\"${2:MyEvent}\")",
+      "${1:onEvent}.connect((${3:val}) => do",
+      "\t$0",
+      "end)"
+    ],
+    "description": "Create and connect a custom Signal event"
+  },
+  "Mobile Multi-Touch": {
+    "prefix": "touch",
+    "body": [
+      "scene.touch.onTap = (pos) => do",
+      "\t$1",
+      "end",
+      "scene.touch.onDrag = (fid, pos, delta) => do",
+      "\t$2",
+      "end",
+      "scene.touch.onPinch = (scaleDelta, center, dist) => do",
+      "\t$0",
+      "end"
+    ],
+    "description": "Attach Android / mobile multi-touch gesture handlers on scene.touch"
   }
 }

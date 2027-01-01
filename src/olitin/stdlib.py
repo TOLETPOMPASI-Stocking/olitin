@@ -1,13 +1,30 @@
 """Standard library for Olitin v0.4: math, table, string, color/Color3, io, task, require, isinstance, and dot methods."""
 
 from functools import cmp_to_key
+import datetime
+import json as _py_json
 import math
+import os
+import shutil
+import time as _py_time
+from pathlib import Path
 import random as _py_random
 import re
 
 from olitin.errors import OlitinError
 from olitin.pybridge import olitin_to_py, py_to_olitin
 from olitin.rich import format_rich_text
+from olitin.runtime_services import (
+    DecayService,
+    OlitinCoroutine,
+    OlitinFlow,
+    OlitinSignal,
+    SignalConnection,
+    TaggerService,
+    _current_coro,
+    _current_flow,
+    destroy_olitin_value,
+)
 from olitin.values import (
     BoundMethod,
     BuiltinFunc,
@@ -239,6 +256,10 @@ class StdLib:
         builtins["ipairs"] = self._fn_val("ipairs", self._b_ipairs)
         builtins["range"] = self._fn_val("range", self._b_range)
         builtins["error"] = self._fn_val("error", self._b_error)
+        builtins["richError"] = self._fn_val("richError", self._b_rich_error)
+        builtins["warn"] = self._fn_val("warn", self._b_warn)
+        builtins["richWarn"] = self._fn_val("richWarn", self._b_rich_warn)
+        builtins["assert"] = self._fn_val("assert", self._b_assert)
         builtins["require"] = self._fn_val("require", self._b_require)
 
         builtins["io"] = Value("table", self._build_io())
@@ -248,6 +269,15 @@ class StdLib:
         builtins["color"] = Value("table", self._build_color())
         builtins["Color3"] = Value("table", self._build_color3())
         builtins["task"] = Value("table", self._build_task())
+        builtins["bit32"] = Value("table", self._build_bit32())
+        builtins["chrono"] = Value("table", self._build_chrono())
+        builtins["json"] = Value("table", self._build_json())
+        builtins["fs"] = Value("table", self._build_fs())
+        builtins["tagger"] = Value("table", self._build_tagger())
+        builtins["decay"] = Value("table", self._build_decay())
+        builtins["signal"] = Value("table", self._build_signal())
+        builtins["coroutine"] = Value("table", self._build_coroutine())
+        builtins["flow"] = Value("table", self._build_flow())
 
     # --- Core Built-ins ---
 
@@ -325,7 +355,7 @@ class StdLib:
             return Value("string", v.data.struct.name)
         if v.kind == "enum_member":
             return Value("string", v.data.enum.name)
-        _S3D = {"glide":"Glide","vec3":"Vec3","vec2":"Vec2","mesh":"Mesh","object3d":"Object3D","camera3d":"Camera","scene3d":"Scene","texture":"Texture","skybox":"Skybox","sound":"Sound","weld":"Weld","link":"Link","bone":"Bone","mouse":"Mouse","gui":"GUI","ui_element":"UIElement","ui_modifier":"UIModifier","emitter2d":"ParticleEmitter2D","emitter3d":"ParticleEmitter3D"}
+        _S3D = {"glide":"Glide","vec3":"Vec3","vec2":"Vec2","mesh":"Mesh","object3d":"Object3D","camera3d":"Camera","scene3d":"Scene","texture":"Texture","skybox":"Skybox","sound":"Sound","weld":"Weld","link":"Link","bone":"Bone","mouse":"Mouse","touch":"Touch","gui":"GUI","coroutine":"Coroutine","flow":"Flow","signal":"Signal","signal_connection":"SignalConnection","ui_element":"UIElement","ui_modifier":"UIModifier","emitter2d":"ParticleEmitter2D","emitter3d":"ParticleEmitter3D"}
         if v.kind in _S3D: return Value("string", _S3D[v.kind])
         return Value("string", v.kind)
 
@@ -467,6 +497,61 @@ class StdLib:
         val = first_value(args[0]) if args else Value("string", "error")
         raise OlitinError(interpolate(val), node.line, node.column, self.interp.filename, thrown_value=val)
 
+    def _b_rich_error(self, args: list[Value], node) -> Value:
+        if not args:
+            formatted = format_rich_text("<color='red'><b>error</b></color>", NAMED_COLORS)
+        else:
+            parts = []
+            for a in args:
+                if a.kind == "void":
+                    continue
+                parts.append(format_rich_text(self.interp.stringify_value(a, node), NAMED_COLORS))
+            formatted = " ".join(parts)
+        raise OlitinError(
+            formatted,
+            node.line,
+            node.column,
+            self.interp.filename,
+            thrown_value=Value("string", formatted),
+            is_rich=True,
+        )
+
+    def _b_warn(self, args: list[Value], node) -> Value:
+        parts = []
+        for a in args:
+            if a.kind == "void":
+                continue
+            parts.append(self.interp.stringify_value(a, node))
+        text = " ".join(parts)
+        print(f"\033[33m[WARN] {text}\033[0m", file=self.interp.stderr)
+        self.interp.stderr.flush()
+        return VOID
+
+    def _b_rich_warn(self, args: list[Value], node) -> Value:
+        parts = []
+        for a in args:
+            if a.kind == "void":
+                continue
+            parts.append(format_rich_text(self.interp.stringify_value(a, node), NAMED_COLORS))
+        text = " ".join(parts)
+        print(f"\033[33m[WARN]\033[0m {text}", file=self.interp.stderr)
+        self.interp.stderr.flush()
+        return VOID
+
+    def _b_assert(self, args: list[Value], node) -> Value:
+        if not args:
+            raise self._err("assert() expects at least 1 argument", node)
+        cond = first_value(args[0])
+        if is_truthy(cond):
+            return cond
+        if len(args) >= 2:
+            raw = self.interp.stringify_value(args[1], node)
+            if "<" in raw and ">" in raw:
+                msg = format_rich_text(raw, NAMED_COLORS)
+                raise OlitinError(msg, node.line, node.column, self.interp.filename, thrown_value=Value("string", msg), is_rich=True)
+            raise OlitinError(raw, node.line, node.column, self.interp.filename, thrown_value=first_value(args[1]))
+        raise OlitinError("assertion failed!", node.line, node.column, self.interp.filename)
+
     def _b_require(self, args: list[Value], node) -> Value:
         if len(args) != 1:
             raise self._err("require() expects 1 module path string", node)
@@ -568,9 +653,18 @@ class StdLib:
             found = self.interp.get_named_task(name)
             return Value("task", found) if found is not None else NULL
 
+        def _defer(args, node):
+            if not args:
+                raise self._err("task.defer() expects (fn, ...args)", node)
+            fn = first_value(args[0])
+            if fn.kind not in ("function", "method", "builtin"):
+                raise self._err("task.defer() first argument must be a function", node)
+            return self.interp.spawn_callable_task(fn, args[1:], node, delay_secs=0.001)
+
         for name, fn in [
             ("wait", _wait),
             ("spawn", _spawn),
+            ("defer", _defer),
             ("delay", _delay),
             ("runFile", _run_file),
             ("cancel", _cancel),
@@ -592,7 +686,9 @@ class StdLib:
     def _build_io(self) -> Table:
         t = Table()
         t.set(Value("string", "read"), self._fn_val("io.read", self._io_read))
+        t.set(Value("string", "richRead"), self._fn_val("io.richRead", self._io_rich_read))
         t.set(Value("string", "write"), self._fn_val("io.write", self._io_write))
+        t.set(Value("string", "richWrite"), self._fn_val("io.richWrite", self._io_rich_write))
         t.set(Value("string", "open"), self._fn_val("io.open", self._io_open))
         return t
 
@@ -619,6 +715,33 @@ class StdLib:
                 self.interp.stdout.write(interpolate(a))
         self.interp.stdout.flush()
         return VOID
+
+    def _io_rich_write(self, args: list[Value], node) -> Value:
+        for a in args:
+            if a.kind != "void":
+                raw = self.interp.stringify_value(a, node)
+                self.interp.stdout.write(format_rich_text(raw, NAMED_COLORS))
+        self.interp.stdout.flush()
+        return VOID
+
+    def _io_rich_read(self, args: list[Value], node) -> Value:
+        mode = "*l"
+        if args:
+            a0 = first_value(args[0])
+            if len(args) >= 2:
+                raw_prompt = self.interp.stringify_value(a0, node)
+                self.interp.stdout.write(format_rich_text(raw_prompt, NAMED_COLORS))
+                self.interp.stdout.flush()
+                mode = interpolate(args[1])
+            else:
+                s0 = interpolate(a0)
+                if s0 in ("*l", "*n", "n", "number"):
+                    mode = s0
+                else:
+                    raw_prompt = self.interp.stringify_value(a0, node)
+                    self.interp.stdout.write(format_rich_text(raw_prompt, NAMED_COLORS))
+                    self.interp.stdout.flush()
+        return self._io_read([Value("string", mode)], node)
 
     def _io_open(self, args: list[Value], node) -> Value:
         if not (1 <= len(args) <= 2):
@@ -1333,12 +1456,772 @@ class StdLib:
                 return Value("string", target.data.struct.name)
             if target.kind == "enum_member":
                 return Value("string", target.data.enum.name)
-            _S3D = {"glide":"Glide","vec3":"Vec3","vec2":"Vec2","mesh":"Mesh","object3d":"Object3D","camera3d":"Camera","scene3d":"Scene","texture":"Texture","skybox":"Skybox","sound":"Sound","weld":"Weld","link":"Link","bone":"Bone","mouse":"Mouse","gui":"GUI","ui_element":"UIElement","ui_modifier":"UIModifier","emitter2d":"ParticleEmitter2D","emitter3d":"ParticleEmitter3D"}
+            _S3D = {"glide":"Glide","vec3":"Vec3","vec2":"Vec2","mesh":"Mesh","object3d":"Object3D","camera3d":"Camera","scene3d":"Scene","texture":"Texture","skybox":"Skybox","sound":"Sound","weld":"Weld","link":"Link","bone":"Bone","mouse":"Mouse","touch":"Touch","gui":"GUI","coroutine":"Coroutine","flow":"Flow","signal":"Signal","signal_connection":"SignalConnection","ui_element":"UIElement","ui_modifier":"UIModifier","emitter2d":"ParticleEmitter2D","emitter3d":"ParticleEmitter3D"}
             if target.kind in _S3D: return Value("string", _S3D[target.kind])
             return Value("string", target.kind)
         if prop == "len":
             return self._b_len([target], node)
         raise self._err(f"unknown property '.{prop}'", node)
+
+
+    # --- v0.5.7 Bitwise 32-bit Library (`bit32`) ---
+
+    def _build_bit32(self) -> Table:
+        b = Table()
+        MASK32 = 0xFFFFFFFF
+
+        def u32(v: Value, name: str, node) -> int:
+            return int(self._num(v, f"bit32.{name}()", node)) & MASK32
+
+        def _band(args, node):
+            acc = MASK32
+            for a in args:
+                acc &= u32(a, "band", node)
+            return make_int(acc)
+
+        def _bor(args, node):
+            acc = 0
+            for a in args:
+                acc |= u32(a, "bor", node)
+            return make_int(acc)
+
+        def _bxor(args, node):
+            acc = 0
+            for a in args:
+                acc ^= u32(a, "bxor", node)
+            return make_int(acc)
+
+        def _bnot(args, node):
+            if len(args) != 1:
+                raise self._err("bit32.bnot() expects 1 number", node)
+            return make_int((~u32(args[0], "bnot", node)) & MASK32)
+
+        def _btest(args, node):
+            acc = MASK32
+            for a in args:
+                acc &= u32(a, "btest", node)
+            return TRUE if acc != 0 else FALSE
+
+        def _lshift(args, node):
+            if len(args) != 2:
+                raise self._err("bit32.lshift() expects (x, disp)", node)
+            x = u32(args[0], "lshift", node)
+            disp = int(self._num(args[1], "bit32.lshift()", node))
+            if disp >= 32 or disp <= -32:
+                return make_int(0)
+            return make_int(((x << disp) if disp >= 0 else (x >> -disp)) & MASK32)
+
+        def _rshift(args, node):
+            if len(args) != 2:
+                raise self._err("bit32.rshift() expects (x, disp)", node)
+            x = u32(args[0], "rshift", node)
+            disp = int(self._num(args[1], "bit32.rshift()", node))
+            if disp >= 32 or disp <= -32:
+                return make_int(0)
+            return make_int(((x >> disp) if disp >= 0 else (x << -disp)) & MASK32)
+
+        def _arshift(args, node):
+            if len(args) != 2:
+                raise self._err("bit32.arshift() expects (x, disp)", node)
+            x = u32(args[0], "arshift", node)
+            disp = int(self._num(args[1], "bit32.arshift()", node))
+            if disp < 0:
+                return make_int(0 if -disp >= 32 else ((x << -disp) & MASK32))
+            if disp >= 32:
+                return make_int(MASK32 if (x & 0x80000000) else 0)
+            signed = x - 0x100000000 if (x & 0x80000000) else x
+            return make_int((signed >> disp) & MASK32)
+
+        def _lrotate(args, node):
+            if len(args) != 2:
+                raise self._err("bit32.lrotate() expects (x, disp)", node)
+            x = u32(args[0], "lrotate", node)
+            d = int(self._num(args[1], "bit32.lrotate()", node)) & 31
+            return make_int(((x << d) | (x >> ((32 - d) & 31))) & MASK32)
+
+        def _rrotate(args, node):
+            if len(args) != 2:
+                raise self._err("bit32.rrotate() expects (x, disp)", node)
+            x = u32(args[0], "rrotate", node)
+            d = int(self._num(args[1], "bit32.rrotate()", node)) & 31
+            return make_int(((x >> d) | (x << ((32 - d) & 31))) & MASK32)
+
+        def _extract(args, node):
+            if len(args) not in (2, 3):
+                raise self._err("bit32.extract() expects (n, field [, width])", node)
+            n = u32(args[0], "extract", node)
+            f = int(self._num(args[1], "bit32.extract()", node))
+            w = 1 if len(args) == 2 else int(self._num(args[2], "bit32.extract()", node))
+            if f < 0 or w <= 0 or f + w > 32:
+                raise self._err("bit32.extract() field/width out of 0..32 range", node)
+            return make_int((n >> f) & ((1 << w) - 1))
+
+        def _replace(args, node):
+            if len(args) not in (3, 4):
+                raise self._err("bit32.replace() expects (n, v, field [, width])", node)
+            n = u32(args[0], "replace", node)
+            v = u32(args[1], "replace", node)
+            f = int(self._num(args[2], "bit32.replace()", node))
+            w = 1 if len(args) == 3 else int(self._num(args[3], "bit32.replace()", node))
+            if f < 0 or w <= 0 or f + w > 32:
+                raise self._err("bit32.replace() field/width out of 0..32 range", node)
+            mask = ((1 << w) - 1) << f
+            return make_int(((n & ~mask) | ((v << f) & mask)) & MASK32)
+
+        def _countlz(args, node):
+            if len(args) != 1:
+                raise self._err("bit32.countlz() expects 1 number", node)
+            x = u32(args[0], "countlz", node)
+            return make_int(32 if x == 0 else (32 - x.bit_length()))
+
+        def _countrz(args, node):
+            if len(args) != 1:
+                raise self._err("bit32.countrz() expects 1 number", node)
+            x = u32(args[0], "countrz", node)
+            if x == 0:
+                return make_int(32)
+            return make_int((x & -x).bit_length() - 1)
+
+        for name, fn in [
+            ("band", _band), ("bor", _bor), ("bxor", _bxor), ("bnot", _bnot),
+            ("btest", _btest), ("lshift", _lshift), ("rshift", _rshift),
+            ("arshift", _arshift), ("lrotate", _lrotate), ("rrotate", _rrotate),
+            ("extract", _extract), ("replace", _replace),
+            ("countlz", _countlz), ("countrz", _countrz),
+        ]:
+            b.set(Value("string", name), self._fn_val(f"bit32.{name}", fn))
+        return b
+
+    # --- v0.5.7 Time & Benchmarking Library (`chrono`) ---
+
+    def _build_chrono(self) -> Table:
+        c = Table()
+
+        def _now(args, node):
+            return Value("float", _py_time.time())
+
+        def _clock(args, node):
+            return Value("float", _py_time.perf_counter())
+
+        def _ms(args, node):
+            return make_int(int(_py_time.time() * 1000))
+
+        def _since(args, node):
+            if len(args) != 1:
+                raise self._err("chrono.since() expects (startClock)", node)
+            t0 = float(self._num(args[0], "chrono.since()", node))
+            return Value("float", _py_time.perf_counter() - t0)
+
+        def _date(args, node):
+            fmt = "%Y-%m-%d %H:%M:%S" if not args else self._str(args[0], "chrono.date()", node)
+            ts = None if len(args) < 2 else float(self._num(args[1], "chrono.date()", node))
+            dt = datetime.datetime.fromtimestamp(ts) if ts is not None else datetime.datetime.now()
+            return Value("string", dt.strftime(fmt))
+
+        def _format(args, node):
+            if not args:
+                raise self._err("chrono.format() expects (timestamp [, fmt])", node)
+            ts = float(self._num(args[0], "chrono.format()", node))
+            fmt = "%Y-%m-%d %H:%M:%S" if len(args) < 2 else self._str(args[1], "chrono.format()", node)
+            dt = datetime.datetime.fromtimestamp(ts)
+            return Value("string", dt.strftime(fmt))
+
+        def _parts(args, node):
+            ts = None if not args else float(self._num(args[0], "chrono.parts()", node))
+            dt = datetime.datetime.fromtimestamp(ts) if ts is not None else datetime.datetime.now()
+            t = Table()
+            for k, v in (
+                ("year", dt.year), ("month", dt.month), ("day", dt.day),
+                ("hour", dt.hour), ("minute", dt.minute), ("second", dt.second),
+                ("weekday", dt.isoweekday()),
+            ):
+                t.set(Value("string", k), make_int(v))
+            return Value("table", t)
+
+        def _sleep(args, node):
+            if len(args) != 1:
+                raise self._err("chrono.sleep() expects (seconds)", node)
+            secs = max(0.0, float(self._num(args[0], "chrono.sleep()", node)))
+            self.interp.sleep_current_task(secs)
+            return VOID
+
+        def _measure(args, node):
+            if not args:
+                raise self._err("chrono.measure() expects (fn, ...args)", node)
+            fn = first_value(args[0])
+            t0 = _py_time.perf_counter()
+            res = self.interp.call_value(fn, args[1:], node)
+            elapsed = _py_time.perf_counter() - t0
+            t = Table()
+            t.set(Value("string", "elapsed"), Value("float", elapsed))
+            t.set(Value("string", "ms"), Value("float", elapsed * 1000.0))
+            t.set(Value("string", "result"), res)
+            return Value("table", t)
+
+        for name, fn in [
+            ("now", _now), ("clock", _clock), ("ms", _ms), ("since", _since),
+            ("date", _date), ("format", _format), ("parts", _parts),
+            ("sleep", _sleep), ("measure", _measure),
+        ]:
+            c.set(Value("string", name), self._fn_val(f"chrono.{name}", fn))
+        return c
+
+    # --- v0.5.7 JSON Serialization Library (`json`) ---
+
+    def _olitin_to_json_obj(self, val: Value, node, _seen: set[int] | None = None):
+        v = first_value(val)
+        if v.kind in ("null", "void"):
+            return None
+        if v.kind in ("bool", "int", "float", "string"):
+            return v.data
+        if v.kind == "color":
+            return v.data.to_hex()
+        if v.kind == "vec2":
+            return {"x": v.data.x, "y": v.data.y}
+        if v.kind == "vec3":
+            return {"x": v.data.x, "y": v.data.y, "z": v.data.z}
+        if v.kind == "enum_member":
+            return v.data.value.data if v.data.value.kind in ("int", "float", "string", "bool") else v.data.name
+        if v.kind == "table":
+            seen = set() if _seen is None else _seen
+            tid = id(v.data)
+            if tid in seen:
+                raise self._err("json.encode() cannot serialize circular table", node)
+            seen.add(tid)
+            try:
+                tbl: Table = v.data
+                n_arr = tbl.array_length()
+                if len(tbl.entries) == n_arr and n_arr > 0:
+                    return [self._olitin_to_json_obj(tbl.get(make_int(i)), node, seen) for i in range(1, n_arr + 1)]
+                if not tbl.entries:
+                    return {}
+                out = {}
+                for k, ev in tbl.entries:
+                    out[interpolate(k)] = self._olitin_to_json_obj(ev, node, seen)
+                return out
+            finally:
+                seen.discard(tid)
+        raise self._err(f"json.encode() cannot serialize {phrase(v.kind)}", node)
+
+    def _json_obj_to_olitin(self, obj) -> Value:
+        if obj is None:
+            return NULL
+        if isinstance(obj, bool):
+            return TRUE if obj else FALSE
+        if isinstance(obj, int):
+            return make_int(obj)
+        if isinstance(obj, float):
+            return Value("float", obj)
+        if isinstance(obj, str):
+            return Value("string", obj)
+        if isinstance(obj, list):
+            t = Table()
+            for idx, item in enumerate(obj, start=1):
+                t.set(make_int(idx), self._json_obj_to_olitin(item))
+            return Value("table", t)
+        if isinstance(obj, dict):
+            t = Table()
+            for k, v in obj.items():
+                t.set(Value("string", str(k)), self._json_obj_to_olitin(v))
+            return Value("table", t)
+        return Value("string", str(obj))
+
+    def _build_json(self) -> Table:
+        j = Table()
+
+        def _encode(args, node):
+            if not (1 <= len(args) <= 2):
+                raise self._err("json.encode() expects (value [, indent])", node)
+            py_obj = self._olitin_to_json_obj(args[0], node)
+            indent = None if len(args) < 2 else int(self._num(args[1], "json.encode()", node))
+            return Value("string", _py_json.dumps(py_obj, ensure_ascii=False, indent=indent))
+
+        def _decode(args, node):
+            if len(args) != 1:
+                raise self._err("json.decode() expects 1 JSON string", node)
+            raw = self._str(args[0], "json.decode()", node)
+            try:
+                parsed = _py_json.loads(raw)
+            except ValueError as err:
+                raise self._err(f"json.decode() failed: {err}", node)
+            return self._json_obj_to_olitin(parsed)
+
+        def _try_decode(args, node):
+            t = Table()
+            if len(args) != 1:
+                t.set(Value("string", "ok"), FALSE)
+                t.set(Value("string", "value"), NULL)
+                t.set(Value("string", "error"), Value("string", "json.tryDecode() expects 1 string"))
+                return Value("table", t)
+            raw = self._str(args[0], "json.tryDecode()", node)
+            try:
+                parsed = _py_json.loads(raw)
+                t.set(Value("string", "ok"), TRUE)
+                t.set(Value("string", "value"), self._json_obj_to_olitin(parsed))
+                t.set(Value("string", "error"), NULL)
+            except ValueError as err:
+                t.set(Value("string", "ok"), FALSE)
+                t.set(Value("string", "value"), NULL)
+                t.set(Value("string", "error"), Value("string", str(err)))
+            return Value("table", t)
+
+        for name, fn in [("encode", _encode), ("decode", _decode), ("tryDecode", _try_decode)]:
+            j.set(Value("string", name), self._fn_val(f"json.{name}", fn))
+        return j
+
+    # --- v0.5.7 Filesystem & Path Library (`fs`) ---
+
+    def _build_fs(self) -> Table:
+        f = Table()
+
+        def _exists(args, node):
+            return TRUE if Path(self._str(args[0], "fs.exists()", node)).exists() else FALSE
+
+        def _is_file(args, node):
+            return TRUE if Path(self._str(args[0], "fs.isFile()", node)).is_file() else FALSE
+
+        def _is_dir(args, node):
+            return TRUE if Path(self._str(args[0], "fs.isDir()", node)).is_dir() else FALSE
+
+        def _read_text(args, node):
+            p = Path(self._str(args[0], "fs.readText()", node))
+            try:
+                return Value("string", p.read_text(encoding="utf-8"))
+            except OSError as err:
+                raise self._err(f"fs.readText() failed: {err}", node)
+
+        def _write_text(args, node):
+            if len(args) != 2:
+                raise self._err("fs.writeText() expects (path, content)", node)
+            p = Path(self._str(args[0], "fs.writeText()", node))
+            try:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(self.interp.stringify_value(args[1], node), encoding="utf-8")
+            except OSError as err:
+                raise self._err(f"fs.writeText() failed: {err}", node)
+            return TRUE
+
+        def _rich_write_text(args, node):
+            if len(args) != 2:
+                raise self._err("fs.richWriteText() expects (path, richContent)", node)
+            p = Path(self._str(args[0], "fs.richWriteText()", node))
+            try:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                formatted = format_rich_text(self.interp.stringify_value(args[1], node), NAMED_COLORS)
+                p.write_text(formatted, encoding="utf-8")
+            except OSError as err:
+                raise self._err(f"fs.richWriteText() failed: {err}", node)
+            return TRUE
+
+        def _append_text(args, node):
+            if len(args) != 2:
+                raise self._err("fs.appendText() expects (path, content)", node)
+            p = Path(self._str(args[0], "fs.appendText()", node))
+            try:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                with p.open("a", encoding="utf-8") as fp:
+                    fp.write(self.interp.stringify_value(args[1], node))
+            except OSError as err:
+                raise self._err(f"fs.appendText() failed: {err}", node)
+            return TRUE
+
+        def _mkdir(args, node):
+            p = Path(self._str(args[0], "fs.mkdir()", node))
+            try:
+                p.mkdir(parents=True, exist_ok=True)
+            except OSError as err:
+                raise self._err(f"fs.mkdir() failed: {err}", node)
+            return TRUE
+
+        def _remove(args, node):
+            p = Path(self._str(args[0], "fs.remove()", node))
+            if not p.exists():
+                return FALSE
+            try:
+                if p.is_dir():
+                    shutil.rmtree(p)
+                else:
+                    p.unlink()
+            except OSError as err:
+                raise self._err(f"fs.remove() failed: {err}", node)
+            return TRUE
+
+        def _rename(args, node):
+            if len(args) != 2:
+                raise self._err("fs.rename() expects (src, dst)", node)
+            try:
+                Path(self._str(args[0], "fs.rename()", node)).rename(self._str(args[1], "fs.rename()", node))
+            except OSError as err:
+                raise self._err(f"fs.rename() failed: {err}", node)
+            return TRUE
+
+        def _copy(args, node):
+            if len(args) != 2:
+                raise self._err("fs.copy() expects (src, dst)", node)
+            src_p = Path(self._str(args[0], "fs.copy()", node))
+            dst_p = Path(self._str(args[1], "fs.copy()", node))
+            try:
+                if src_p.is_dir():
+                    shutil.copytree(src_p, dst_p, dirs_exist_ok=True)
+                else:
+                    dst_p.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src_p, dst_p)
+            except OSError as err:
+                raise self._err(f"fs.copy() failed: {err}", node)
+            return TRUE
+
+        def _list_dir(args, node):
+            p = Path("." if not args else self._str(args[0], "fs.listDir()", node))
+            try:
+                names = sorted(item.name for item in p.iterdir())
+            except OSError as err:
+                raise self._err(f"fs.listDir() failed: {err}", node)
+            t = Table()
+            for idx, nm in enumerate(names, start=1):
+                t.set(make_int(idx), Value("string", nm))
+            return Value("table", t)
+
+        def _cwd(args, node):
+            return Value("string", os.getcwd())
+
+        def _join(args, node):
+            parts = [self._str(a, "fs.join()", node) for a in args]
+            return Value("string", os.path.join(*parts) if parts else "")
+
+        def _basename(args, node):
+            return Value("string", Path(self._str(args[0], "fs.basename()", node)).name)
+
+        def _dirname(args, node):
+            return Value("string", str(Path(self._str(args[0], "fs.dirname()", node)).parent))
+
+        def _ext(args, node):
+            return Value("string", Path(self._str(args[0], "fs.ext()", node)).suffix)
+
+        def _abspath(args, node):
+            return Value("string", str(Path(self._str(args[0], "fs.abspath()", node)).resolve()))
+
+        def _size(args, node):
+            p = Path(self._str(args[0], "fs.size()", node))
+            try:
+                return make_int(p.stat().st_size)
+            except OSError as err:
+                raise self._err(f"fs.size() failed: {err}", node)
+
+        for name, fn in [
+            ("exists", _exists), ("isFile", _is_file), ("isDir", _is_dir),
+            ("readText", _read_text), ("writeText", _write_text), ("richWriteText", _rich_write_text),
+            ("appendText", _append_text), ("mkdir", _mkdir), ("remove", _remove),
+            ("rename", _rename), ("copy", _copy), ("listDir", _list_dir),
+            ("cwd", _cwd), ("join", _join), ("basename", _basename),
+            ("dirname", _dirname), ("ext", _ext), ("abspath", _abspath), ("size", _size),
+        ]:
+            f.set(Value("string", name), self._fn_val(f"fs.{name}", fn))
+        return f
+
+    # --- v0.5.7 ObjectTag Service (`tagger` — CollectionService equivalent) ---
+
+    def _get_tagger(self) -> TaggerService:
+        rt = self.interp._runtime
+        svc = rt.get("tagger")
+        if svc is None:
+            svc = TaggerService()
+            rt["tagger"] = svc
+        return svc
+
+    def _build_tagger(self) -> Table:
+        t = Table()
+
+        def _add(args, node):
+            if len(args) != 2:
+                raise self._err("tagger.add() expects (obj, tag)", node)
+            tag = self._str(args[1], "tagger.add()", node)
+            try:
+                added = self._get_tagger().add(args[0], tag, interp=self.interp, node=node)
+            except ValueError as err:
+                raise self._err(str(err), node)
+            return TRUE if added else FALSE
+
+        def _remove(args, node):
+            if len(args) != 2:
+                raise self._err("tagger.remove() expects (obj, tag)", node)
+            tag = self._str(args[1], "tagger.remove()", node)
+            try:
+                removed = self._get_tagger().remove(args[0], tag, interp=self.interp, node=node)
+            except ValueError as err:
+                raise self._err(str(err), node)
+            return TRUE if removed else FALSE
+
+        def _has(args, node):
+            if len(args) != 2:
+                raise self._err("tagger.has() expects (obj, tag)", node)
+            tag = self._str(args[1], "tagger.has()", node)
+            return TRUE if self._get_tagger().has(args[0], tag) else FALSE
+
+        def _get(args, node):
+            if len(args) != 1:
+                raise self._err("tagger.get() expects (tag)", node)
+            tag = self._str(args[0], "tagger.get()", node)
+            res = Table()
+            for idx, v in enumerate(self._get_tagger().get_tagged(tag), start=1):
+                res.set(make_int(idx), v)
+            return Value("table", res)
+
+        def _get_tags(args, node):
+            if len(args) != 1:
+                raise self._err("tagger.getTags() expects (obj)", node)
+            res = Table()
+            for idx, tg in enumerate(self._get_tagger().get_tags(args[0]), start=1):
+                res.set(make_int(idx), Value("string", tg))
+            return Value("table", res)
+
+        def _clear(args, node):
+            if len(args) != 1:
+                raise self._err("tagger.clear() expects (obj)", node)
+            self._get_tagger().clear_object(args[0], interp=self.interp, node=node)
+            return VOID
+
+        def _all_tags(args, node):
+            res = Table()
+            for idx, tg in enumerate(self._get_tagger().all_tags(), start=1):
+                res.set(make_int(idx), Value("string", tg))
+            return Value("table", res)
+
+        def _on_added(args, node):
+            if len(args) != 2:
+                raise self._err("tagger.onAdded() expects (tag, callback)", node)
+            tag = self._str(args[0], "tagger.onAdded()", node)
+            cb = first_value(args[1])
+            if cb.kind not in ("function", "method", "builtin"):
+                raise self._err("tagger.onAdded() callback must be a function", node)
+            return Value("signal_connection", self._get_tagger().on_added(tag, cb))
+
+        def _on_removed(args, node):
+            if len(args) != 2:
+                raise self._err("tagger.onRemoved() expects (tag, callback)", node)
+            tag = self._str(args[0], "tagger.onRemoved()", node)
+            cb = first_value(args[1])
+            if cb.kind not in ("function", "method", "builtin"):
+                raise self._err("tagger.onRemoved() callback must be a function", node)
+            return Value("signal_connection", self._get_tagger().on_removed(tag, cb))
+
+        for name, fn in [
+            ("add", _add), ("remove", _remove), ("has", _has), ("get", _get),
+            ("getTags", _get_tags), ("clear", _clear), ("allTags", _all_tags),
+            ("onAdded", _on_added), ("onRemoved", _on_removed),
+        ]:
+            t.set(Value("string", name), self._fn_val(f"tagger.{name}", fn))
+        return t
+
+    # --- v0.5.7 Decay Service (`decay` — Debris equivalent) ---
+
+    def _get_decay(self) -> DecayService:
+        rt = self.interp._runtime
+        svc = rt.get("decay")
+        if svc is None:
+            svc = DecayService()
+            rt["decay"] = svc
+        return svc
+
+    def _build_decay(self) -> Table:
+        d = Table()
+
+        def _after(args, node):
+            if len(args) < 2 or len(args) > 3:
+                raise self._err("decay.after() expects (obj, seconds [, onExpire])", node)
+            secs = float(self._num(args[1], "decay.after()", node))
+            cb = first_value(args[2]) if len(args) == 3 else None
+            self._get_decay().after(args[0], secs, self.interp, on_expire=cb)
+            return VOID
+
+        def _cancel(args, node):
+            if len(args) != 1:
+                raise self._err("decay.cancel() expects (obj)", node)
+            return TRUE if self._get_decay().cancel(args[0]) else FALSE
+
+        def _remaining(args, node):
+            if len(args) != 1:
+                raise self._err("decay.remaining() expects (obj)", node)
+            rem = self._get_decay().remaining(args[0])
+            return NULL if rem is None else Value("float", rem)
+
+        def _count(args, node):
+            return make_int(self._get_decay().count())
+
+        def _clear(args, node):
+            self._get_decay().clear()
+            return VOID
+
+        for name, fn in [
+            ("after", _after), ("addItem", _after), ("cancel", _cancel),
+            ("remaining", _remaining), ("count", _count), ("clear", _clear),
+        ]:
+            d.set(Value("string", name), self._fn_val(f"decay.{name}", fn))
+        return d
+
+    # --- v0.5.7 Signal Library (`signal`) ---
+
+    def _build_signal(self) -> Table:
+        s = Table()
+
+        def _new(args, node):
+            nm = "Signal" if not args else self._str(args[0], "signal.new()", node)
+            return Value("signal", OlitinSignal(nm))
+
+        s.set(Value("string", "new"), self._fn_val("signal.new", _new))
+        return s
+
+    # --- v0.5.7 Cooperative Coroutine Library (`coroutine`) ---
+
+    def _build_coroutine(self) -> Table:
+        c = Table()
+
+        def _create(args, node):
+            if len(args) != 1:
+                raise self._err("coroutine.create() expects 1 function", node)
+            fn = first_value(args[0])
+            if fn.kind not in ("function", "method", "builtin"):
+                raise self._err("coroutine.create() argument must be a function", node)
+            return Value("coroutine", OlitinCoroutine(self.interp, fn))
+
+        def _resume(args, node):
+            if not args:
+                raise self._err("coroutine.resume() expects (co, ...args)", node)
+            co_v = first_value(args[0])
+            if co_v.kind != "coroutine":
+                raise self._err("coroutine.resume() first argument must be a coroutine", node)
+            ok, vals, err_msg = co_v.data.resume(args[1:])
+            if ok:
+                return pack_multi([TRUE, *vals])
+            return pack_multi([FALSE, Value("string", err_msg or "coroutine error")])
+
+        def _yield(args, node):
+            coro = _current_coro()
+            if coro is None:
+                raise self._err("attempt to yield from outside a coroutine", node)
+            res = coro.yield_values(args)
+            if not res:
+                return VOID
+            return res[0] if len(res) == 1 else pack_multi(res)
+
+        def _status(args, node):
+            if len(args) != 1 or first_value(args[0]).kind != "coroutine":
+                raise self._err("coroutine.status() expects 1 coroutine", node)
+            return Value("string", first_value(args[0]).data.status)
+
+        def _wrap(args, node):
+            co_v = _create(args, node)
+            co: OlitinCoroutine = co_v.data
+
+            def _wrapped(wargs, wnode):
+                ok, vals, err_msg = co.resume(wargs)
+                if not ok:
+                    raise self._err(err_msg or "coroutine error", wnode)
+                if not vals:
+                    return VOID
+                return vals[0] if len(vals) == 1 else pack_multi(vals)
+
+            return self._fn_val("coroutine.wrapped", _wrapped)
+
+        def _running(args, node):
+            cur = _current_coro()
+            if cur is None:
+                return pack_multi([NULL, TRUE])
+            return pack_multi([Value("coroutine", cur), FALSE])
+
+        def _isyieldable(args, node):
+            return TRUE if _current_coro() is not None else FALSE
+
+        def _close(args, node):
+            if len(args) != 1 or first_value(args[0]).kind != "coroutine":
+                raise self._err("coroutine.close() expects 1 coroutine", node)
+            ok, err_msg = first_value(args[0]).data.close()
+            if ok:
+                return pack_multi([TRUE])
+            return pack_multi([FALSE, Value("string", err_msg or "cannot close coroutine")])
+
+        for name, fn in [
+            ("create", _create), ("resume", _resume), ("yield", _yield),
+            ("status", _status), ("wrap", _wrap), ("running", _running),
+            ("isyieldable", _isyieldable), ("close", _close),
+        ]:
+            c.set(Value("string", name), self._fn_val(f"coroutine.{name}", fn))
+        return c
+
+    # --- v0.5.7 Flow Generator Library (`flow`) ---
+
+    def _build_flow(self) -> Table:
+        fl = Table()
+
+        def _create(args, node):
+            if not args:
+                raise self._err("flow.create() expects (fn, ...initArgs)", node)
+            fn = first_value(args[0])
+            if fn.kind not in ("function", "method", "builtin"):
+                raise self._err("flow.create() first argument must be a function", node)
+            return Value("flow", OlitinFlow(self.interp, fn, args[1:]))
+
+        def _yield(args, node):
+            cur_f = _current_flow()
+            if cur_f is not None:
+                return cur_f._on_emit(args, node)
+            coro = _current_coro()
+            if coro is None:
+                raise self._err("flow.yield() can only be called inside a flow or coroutine", node)
+            sent = coro.yield_values(args if args else [NULL])
+            if not sent:
+                return NULL
+            return sent[0] if len(sent) == 1 else pack_multi(sent)
+
+        def _from(args, node):
+            if len(args) != 1:
+                raise self._err("flow.from() expects 1 table or string", node)
+            src_v = first_value(args[0])
+            if src_v.kind == "table":
+                items = list(src_v.data.items) if src_v.data.items else [v for _, v in src_v.data.entries]
+            elif src_v.kind == "string":
+                items = [Value("string", ch) for ch in src_v.data]
+            else:
+                raise self._err("flow.from() expects a table or string", node)
+
+            def _gen(gargs, gnode):
+                emit_fn = gargs[0]
+                for it in items:
+                    self.interp.call_value(emit_fn, [it], gnode)
+                return VOID
+
+            return Value("flow", OlitinFlow(self.interp, self._fn_val("flow.from_gen", _gen)))
+
+        def _range(args, node):
+            if not (1 <= len(args) <= 3):
+                raise self._err("flow.range() expects (stop) or (start, stop [, step])", node)
+            if len(args) == 1:
+                start, stop, step = 1, self._int(args[0], "flow.range()", node), 1
+            elif len(args) == 2:
+                start = self._int(args[0], "flow.range()", node)
+                stop = self._int(args[1], "flow.range()", node)
+                step = 1 if start <= stop else -1
+            else:
+                start = self._int(args[0], "flow.range()", node)
+                stop = self._int(args[1], "flow.range()", node)
+                step = self._int(args[2], "flow.range()", node)
+                if step == 0:
+                    raise self._err("flow.range() step cannot be 0", node)
+
+            def _gen(gargs, gnode):
+                emit_fn = gargs[0]
+                cur = start
+                while (cur <= stop) if step > 0 else (cur >= stop):
+                    self.interp.call_value(emit_fn, [make_int(cur)], gnode)
+                    cur += step
+                return VOID
+
+            return Value("flow", OlitinFlow(self.interp, self._fn_val("flow.range_gen", _gen)))
+
+        for name, fn in [
+            ("create", _create), ("yield", _yield), ("from", _from), ("range", _range),
+        ]:
+            fl.set(Value("string", name), self._fn_val(f"flow.{name}", fn))
+        return fl
 
     def resolve_member(self, target: Value, member: str, node) -> Value:
         # Python object attribute access!
@@ -1526,12 +2409,101 @@ class StdLib:
                 return self.eval_auto_prop(target, member, node)
             raise self._err(f"Glide has no property or method '.{member}'", node)
 
-        if target.kind in ("vec3","vec2","mesh","object3d","camera3d","scene3d","texture","skybox","sound","weld","link","bone","mouse","gui","ui_element","ui_modifier","emitter2d","emitter3d"):
+        if target.kind in ("vec3","vec2","mesh","object3d","camera3d","scene3d","texture","skybox","sound","weld","link","bone","mouse","touch","gui","ui_element","ui_modifier","emitter2d","emitter3d"):
             from olitin.libs.space3d import resolve_space3d_member
             found = resolve_space3d_member(self, target, member, node)
             if found is not None: return found
             if member in AUTO_PROPS: return self.eval_auto_prop(target, member, node)
             raise self._err(f"{target.kind} has no property or method '.{member}'", node)
+
+        if target.kind == "coroutine":
+            co: OlitinCoroutine = target.data
+            if member == "status":
+                return Value("string", co.status)
+            if member == "resume":
+                def _co_res(args, n):
+                    ok, vals, err_msg = co.resume(args)
+                    return pack_multi([TRUE, *vals]) if ok else pack_multi([FALSE, Value("string", err_msg or "coroutine error")])
+                return self._fn_val("coroutine.resume", _co_res)
+            if member == "close":
+                def _co_cls(args, n):
+                    ok, err_msg = co.close()
+                    return pack_multi([TRUE]) if ok else pack_multi([FALSE, Value("string", err_msg or "cannot close")])
+                return self._fn_val("coroutine.close", _co_cls)
+            raise self._err(f"coroutine has no property or method '.{member}'", node)
+
+        if target.kind == "flow":
+            fl: OlitinFlow = target.data
+            if member == "done":
+                return TRUE if fl.done else FALSE
+            if member == "status":
+                return Value("string", fl.status)
+            if member == "next":
+                def _fl_next(args, n):
+                    has_v, vals = fl.next_step(args)
+                    if not has_v:
+                        return NULL
+                    return vals[0] if len(vals) == 1 else (NULL if not vals else pack_multi(vals))
+                return self._fn_val("flow.next", _fl_next)
+            if member == "reset":
+                return self._fn_val("flow.reset", lambda args, n: (fl.reset(), VOID)[1])
+            if member == "close":
+                return self._fn_val("flow.close", lambda args, n: (fl.close(), VOID)[1])
+            if member == "collect":
+                def _fl_col(args, n):
+                    lim = None if not args else self._int(args[0], "flow.collect()", n)
+                    return Value("table", fl.collect(limit=lim))
+                return self._fn_val("flow.collect", _fl_col)
+            if member == "take":
+                def _fl_take(args, n):
+                    if len(args) != 1:
+                        raise self._err("flow.take() expects (count)", n)
+                    cnt = max(0, self._int(args[0], "flow.take()", n))
+                    return Value("table", fl.collect(limit=cnt))
+                return self._fn_val("flow.take", _fl_take)
+            raise self._err(f"flow has no property or method '.{member}'", node)
+
+        if target.kind == "signal":
+            sig: OlitinSignal = target.data
+            if member == "name":
+                return Value("string", sig.name)
+            if member == "count":
+                return make_int(len(sig.connections))
+            if member == "connect":
+                def _s_conn(args, n):
+                    if len(args) != 1 or first_value(args[0]).kind not in ("function", "method", "builtin"):
+                        raise self._err("signal.connect() expects 1 callback function", n)
+                    return Value("signal_connection", sig.connect(first_value(args[0]), once=False))
+                return self._fn_val("signal.connect", _s_conn)
+            if member == "once":
+                def _s_once(args, n):
+                    if len(args) != 1 or first_value(args[0]).kind not in ("function", "method", "builtin"):
+                        raise self._err("signal.once() expects 1 callback function", n)
+                    return Value("signal_connection", sig.connect(first_value(args[0]), once=True))
+                return self._fn_val("signal.once", _s_once)
+            if member == "fire":
+                return self._fn_val("signal.fire", lambda args, n: (sig.fire(self.interp, args, n), VOID)[1])
+            if member == "wait":
+                def _s_wait(args, n):
+                    to = None if not args else float(self._num(args[0], "signal.wait()", n))
+                    res = sig.wait(timeout=to)
+                    if res is None:
+                        return NULL
+                    if not res:
+                        return VOID
+                    return res[0] if len(res) == 1 else pack_multi(res)
+                return self._fn_val("signal.wait", _s_wait)
+            if member == "disconnectAll":
+                return self._fn_val("signal.disconnectAll", lambda args, n: (sig.disconnect_all(), VOID)[1])
+            raise self._err(f"signal has no property or method '.{member}'", node)
+
+        if target.kind == "signal_connection":
+            conn: SignalConnection = target.data
+            if member == "connected":
+                return TRUE if conn.connected else FALSE
+            if member == "disconnect":
+                return self._fn_val("connection.disconnect", lambda args, n: (conn.disconnect(), VOID)[1])
+            raise self._err(f"signal_connection has no property or method '.{member}'", node)
 
         if target.kind == "task":
             h: TaskHandle = target.data
@@ -1652,6 +2624,17 @@ class StdLib:
                         raise self._err(f"file.write() failed: {err}", n)
                     return VOID
                 return self._fn_val("file.write", _f_write)
+            if member == "richWrite":
+                def _f_rwrite(args, n):
+                    try:
+                        for a in args:
+                            raw = self.interp.stringify_value(first_value(a), n)
+                            fh.fp.write(format_rich_text(raw, NAMED_COLORS))
+                        fh.fp.flush()
+                    except OSError as err:
+                        raise self._err(f"file.richWrite() failed: {err}", n)
+                    return VOID
+                return self._fn_val("file.richWrite", _f_rwrite)
             if member == "close":
                 return self._fn_val("file.close", lambda args, n: (fh.close(), VOID)[1])
             if member == "closed":

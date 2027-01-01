@@ -525,7 +525,7 @@ def same_key(left: Value, right: Value) -> bool:
     if left.kind in (
         "table", "scope", "builtin", "function", "method", "static_method",
         "class", "instance", "struct", "enum", "enum_member",
-        "file", "iterator", "task", "super", "glide", "native_type", "mesh", "object3d", "camera3d", "scene3d", "texture", "skybox", "sound", "weld", "link", "bone", "mouse", "gui", "ui_element", "ui_modifier", "emitter2d", "emitter3d",
+        "file", "iterator", "task", "super", "glide", "native_type", "mesh", "object3d", "camera3d", "scene3d", "texture", "skybox", "sound", "weld", "link", "bone", "mouse", "gui", "ui_element", "ui_modifier", "emitter2d", "emitter3d", "touch", "coroutine", "flow", "signal", "signal_connection",
     ):
         return left.data is right.data
     if left.kind == "struct_instance":
@@ -559,7 +559,7 @@ def values_equal(left: Value, right: Value) -> bool:
     if left.kind in (
         "table", "scope", "builtin", "function", "method", "static_method",
         "class", "instance", "struct", "enum", "enum_member",
-        "file", "iterator", "task", "super", "glide", "native_type", "mesh", "object3d", "camera3d", "scene3d", "texture", "skybox", "sound", "weld", "link", "bone", "mouse", "gui", "ui_element", "ui_modifier", "emitter2d", "emitter3d",
+        "file", "iterator", "task", "super", "glide", "native_type", "mesh", "object3d", "camera3d", "scene3d", "texture", "skybox", "sound", "weld", "link", "bone", "mouse", "gui", "ui_element", "ui_modifier", "emitter2d", "emitter3d", "touch", "coroutine", "flow", "signal", "signal_connection",
     ):
         return left.data is right.data
     return left.data == right.data
@@ -716,6 +716,16 @@ def display(value: Value, seen: set[int] | None = None) -> str:
     if value.kind == "enum_member":
         em: EnumMember = value.data
         return f"{em.enum.name}.{em.name}"
+    if value.kind == "coroutine":
+        return f"<coroutine {value.data.status}>"
+    if value.kind == "flow":
+        return f"<flow {value.data.status}>"
+    if value.kind == "signal":
+        return f"<signal '{value.data.name}' ({len(value.data.connections)} listeners)>"
+    if value.kind == "signal_connection":
+        return f"<connection {'connected' if value.data.connected else 'disconnected'}>"
+    if value.kind == "touch":
+        return f"<touch ({len(value.data.fingers)} fingers)>"
     if value.kind == "task":
         t: TaskHandle = value.data
         state = "cancelled" if t.is_cancelled else ("done" if t.is_done else "running")

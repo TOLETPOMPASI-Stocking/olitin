@@ -293,14 +293,18 @@ static const char* const kOlitinKeywords[] = {
     "void",     "int",     "integer",    "float",     "string",   "str",
     "bool",     "boolean", "table",      "color",     "import",   "pyimport",
     "from",     "delay",   "true",       "false",     "null",     "and",
-    "or",       "not",     "do",         "then",      nullptr};
+    "or",       "not",     "band",       "bor",       "bxor",     "bnot",
+    "lshift",   "rshift",  "do",         "then",      nullptr};
 
 static const char* const kOlitinBuiltins[] = {
     "print",     "input",       "richPrint",   "richInput", "richFormat",
     "wait",      "type",        "isinstance",  "tostring",  "toint",
     "tofloat",   "tobool",      "len",         "pairs",     "ipairs",
-    "range",     "error",       "require",     "math",      "table",
-    "string",    "color",       "Color3",      "io",        "task",
+    "range",     "error",       "richError",   "warn",      "richWarn",
+    "assert",    "require",     "math",        "table",     "string",
+    "color",     "Color3",      "io",          "task",      "bit32",
+    "chrono",    "json",        "fs",          "tagger",    "decay",
+    "signal",    "coroutine",   "flow",
     "glide",     "Glide",       "space3d",     "Vec3",      "Vec2",
     "Mesh",      "Scene",       "Object3D",    "Camera",    "Material",
     "Texture",   "Skybox",      "Sound",       "Weld",      "Link",
@@ -571,9 +575,219 @@ static void setup_output_tags(GtkTextBuffer* buffer) {
                              nullptr);
   gtk_text_buffer_create_tag(buffer, "stderr", "foreground", "#fda4af",
                              nullptr);
+  gtk_text_buffer_create_tag(buffer, "warn_out", "foreground", "#fde047",
+                             nullptr);
+  gtk_text_buffer_create_tag(buffer, "trace_out", "foreground", "#93c5fd",
+                             nullptr);
   gtk_text_buffer_create_tag(buffer, "meta", "foreground", "#94a3b8", nullptr);
   gtk_text_buffer_create_tag(buffer, "ok", "foreground", "#34d399", "weight",
                              PANGO_WEIGHT_BOLD, nullptr);
+}
+
+static std::string ansi_sgr_color_hex(int code) {
+  switch (code) {
+    case 30: case 40: return "#334155";
+    case 31: case 41: return "#f87171";
+    case 32: case 42: return "#4ade80";
+    case 33: case 43: return "#fde047";
+    case 34: case 44: return "#60a5fa";
+    case 35: case 45: return "#c084fc";
+    case 36: case 46: return "#22d3ee";
+    case 37: case 47: return "#e2e8f0";
+    case 90: case 100: return "#94a3b8";
+    case 91: case 101: return "#fca5a5";
+    case 92: case 102: return "#86efac";
+    case 93: case 103: return "#fef08a";
+    case 94: case 104: return "#93c5fd";
+    case 95: case 105: return "#d8b4fe";
+    case 96: case 106: return "#67e8f9";
+    case 97: case 107: return "#ffffff";
+    default: return "";
+  }
+}
+
+static std::string ansi_256_to_hex(int idx) {
+  static const char* kStd16[16] = {
+      "#1e293b", "#ef4444", "#22c55e", "#eab308", "#3b82f6", "#a855f7",
+      "#06b6d4", "#e2e8f0", "#64748b", "#f87171", "#4ade80", "#fde047",
+      "#60a5fa", "#c084fc", "#22d3ee", "#ffffff"};
+  if (idx < 0) idx = 0;
+  if (idx < 16) return kStd16[idx];
+  int r = 0, g = 0, b = 0;
+  if (idx < 232) {
+    int n = idx - 16;
+    static const int kCube[6] = {0, 95, 135, 175, 215, 255};
+    r = kCube[(n / 36) % 6];
+    g = kCube[(n / 6) % 6];
+    b = kCube[n % 6];
+  } else {
+    int v = 8 + (idx - 232) * 10;
+    if (v > 255) v = 255;
+    r = g = b = v;
+  }
+  char buf[16];
+  g_snprintf(buf, sizeof(buf), "#%02x%02x%02x", r, g, b);
+  return std::string(buf);
+}
+
+static GtkTextTag* get_or_create_ansi_tag(GtkTextBuffer* buffer,
+                                          const std::string& fg,
+                                          const std::string& bg,
+                                          bool bold, bool dim, bool italic,
+                                          bool underline, bool strike) {
+  std::string key = "ansi_" + fg + "_" + bg +
+                    (bold ? "_B" : "") + (dim ? "_D" : "") +
+                    (italic ? "_I" : "") + (underline ? "_U" : "") +
+                    (strike ? "_S" : "");
+  GtkTextTagTable* tbl = gtk_text_buffer_get_tag_table(buffer);
+  GtkTextTag* tag = gtk_text_tag_table_lookup(tbl, key.c_str());
+  if (tag) return tag;
+  tag = gtk_text_buffer_create_tag(buffer, key.c_str(), nullptr);
+  if (!fg.empty()) g_object_set(tag, "foreground", fg.c_str(), nullptr);
+  if (!bg.empty()) g_object_set(tag, "background", bg.c_str(), nullptr);
+  if (bold) g_object_set(tag, "weight", PANGO_WEIGHT_BOLD, nullptr);
+  if (dim) g_object_set(tag, "foreground", fg.empty() ? "#94a3b8" : fg.c_str(), nullptr);
+  if (italic) g_object_set(tag, "style", PANGO_STYLE_ITALIC, nullptr);
+  if (underline) g_object_set(tag, "underline", PANGO_UNDERLINE_SINGLE, nullptr);
+  if (strike) g_object_set(tag, "strikethrough", TRUE, nullptr);
+  return tag;
+}
+
+static void insert_ansi_styled_output(GtkTextBuffer* buffer,
+                                      const std::string& raw,
+                                      const char* default_tag) {
+  GtkTextIter end;
+  // Fast path: plain text with no ESC (\x1b) sequence — style [WARN] & Stack trace lines cleanly
+  if (raw.find('\x1b') == std::string::npos) {
+    if (default_tag && std::string(default_tag) == "stderr") {
+      size_t pos = 0;
+      while (pos < raw.size()) {
+        size_t nl = raw.find('\n', pos);
+        size_t len = (nl == std::string::npos) ? (raw.size() - pos) : (nl - pos + 1);
+        std::string chunk = raw.substr(pos, len);
+        const char* line_tag = default_tag;
+        if (chunk.find("[WARN]") != std::string::npos ||
+            chunk.find("[Olitin warning]") != std::string::npos) {
+          line_tag = "warn_out";
+        } else if (chunk.rfind("  at ", 0) == 0 ||
+                   chunk.rfind("Stack trace", 0) == 0) {
+          line_tag = "trace_out";
+        }
+        gtk_text_buffer_get_end_iter(buffer, &end);
+        gtk_text_buffer_insert_with_tags_by_name(buffer, &end, chunk.c_str(),
+                                                 static_cast<gint>(chunk.size()),
+                                                 line_tag, nullptr);
+        pos += len;
+      }
+      return;
+    }
+    gtk_text_buffer_get_end_iter(buffer, &end);
+    if (default_tag) {
+      gtk_text_buffer_insert_with_tags_by_name(buffer, &end, raw.c_str(),
+                                               static_cast<gint>(raw.size()),
+                                               default_tag, nullptr);
+    } else {
+      gtk_text_buffer_insert(buffer, &end, raw.c_str(), static_cast<gint>(raw.size()));
+    }
+    return;
+  }
+
+  std::string fg, bg;
+  bool bold = false, dim = false, italic = false, underline = false, strike = false;
+  auto emit_seg = [&](const std::string& seg) {
+    if (seg.empty()) return;
+    gtk_text_buffer_get_end_iter(buffer, &end);
+    bool has_custom = !fg.empty() || !bg.empty() || bold || dim || italic || underline || strike;
+    if (has_custom) {
+      GtkTextTag* t = get_or_create_ansi_tag(buffer, fg, bg, bold, dim, italic, underline, strike);
+      gtk_text_buffer_insert_with_tags(buffer, &end, seg.c_str(),
+                                       static_cast<gint>(seg.size()), t, nullptr);
+    } else if (default_tag) {
+      const char* tag_use = default_tag;
+      if (std::string(default_tag) == "stderr" &&
+          (seg.rfind("  at ", 0) == 0 || seg.rfind("Stack trace", 0) == 0)) {
+        tag_use = "trace_out";
+      }
+      gtk_text_buffer_insert_with_tags_by_name(buffer, &end, seg.c_str(),
+                                               static_cast<gint>(seg.size()),
+                                               tag_use, nullptr);
+    } else {
+      gtk_text_buffer_insert(buffer, &end, seg.c_str(), static_cast<gint>(seg.size()));
+    }
+  };
+
+  size_t i = 0, n = raw.size();
+  std::string buf;
+  while (i < n) {
+    if (raw[i] == '\x1b' && i + 1 < n && raw[i + 1] == '[') {
+      emit_seg(buf);
+      buf.clear();
+      size_t j = i + 2;
+      while (j < n && (std::isdigit(static_cast<unsigned char>(raw[j])) || raw[j] == ';')) {
+        ++j;
+      }
+      if (j < n && raw[j] == 'm') {
+        std::string params = raw.substr(i + 2, j - (i + 2));
+        std::vector<int> codes;
+        if (params.empty()) {
+          codes.push_back(0);
+        } else {
+          size_t p = 0;
+          while (p <= params.size()) {
+            size_t sc = params.find(';', p);
+            std::string part = (sc == std::string::npos) ? params.substr(p) : params.substr(p, sc - p);
+            codes.push_back(part.empty() ? 0 : std::atoi(part.c_str()));
+            if (sc == std::string::npos) break;
+            p = sc + 1;
+          }
+        }
+        for (size_t k = 0; k < codes.size(); ++k) {
+          int c = codes[k];
+          if (c == 0) {
+            fg.clear(); bg.clear();
+            bold = dim = italic = underline = strike = false;
+          } else if (c == 1) { bold = true; }
+          else if (c == 2) { dim = true; }
+          else if (c == 3) { italic = true; }
+          else if (c == 4) { underline = true; }
+          else if (c == 9) { strike = true; }
+          else if (c == 22) { bold = false; dim = false; }
+          else if (c == 23) { italic = false; }
+          else if (c == 24) { underline = false; }
+          else if (c == 29) { strike = false; }
+          else if (c == 39) { fg.clear(); }
+          else if (c == 49) { bg.clear(); }
+          else if ((c >= 30 && c <= 37) || (c >= 90 && c <= 97)) {
+            fg = ansi_sgr_color_hex(c);
+          } else if ((c >= 40 && c <= 47) || (c >= 100 && c <= 107)) {
+            bg = ansi_sgr_color_hex(c);
+          } else if ((c == 38 || c == 48) && k + 1 < codes.size()) {
+            bool is_fg = (c == 38);
+            if (codes[k + 1] == 2 && k + 4 < codes.size()) {
+              int r = std::max(0, std::min(255, codes[k + 2]));
+              int g = std::max(0, std::min(255, codes[k + 3]));
+              int b = std::max(0, std::min(255, codes[k + 4]));
+              char hx[16];
+              g_snprintf(hx, sizeof(hx), "#%02x%02x%02x", r, g, b);
+              if (is_fg) fg = hx; else bg = hx;
+              k += 4;
+            } else if (codes[k + 1] == 5 && k + 2 < codes.size()) {
+              std::string hx = ansi_256_to_hex(codes[k + 2]);
+              if (is_fg) fg = hx; else bg = hx;
+              k += 2;
+            }
+          }
+        }
+        i = j + 1;
+        continue;
+      }
+      i = (j < n) ? (j + 1) : n;
+      continue;
+    }
+    buf.push_back(raw[i]);
+    ++i;
+  }
+  emit_seg(buf);
 }
 
 static void append_output(IdeState* state, const std::string& text,
@@ -581,17 +795,11 @@ static void append_output(IdeState* state, const std::string& text,
   if (!state || state->shutting_down) return;
   GtkTextBuffer* buffer =
       gtk_text_view_get_buffer(GTK_TEXT_VIEW(state->output_view));
-  GtkTextIter end;
-  gtk_text_buffer_get_end_iter(buffer, &end);
   gchar* valid = g_utf8_make_valid(text.c_str(), -1);
-  if (tag_name) {
-    gtk_text_buffer_insert_with_tags_by_name(buffer, &end, valid, -1, tag_name,
-                                             nullptr);
-  } else {
-    gtk_text_buffer_insert(buffer, &end, valid, -1);
-  }
+  insert_ansi_styled_output(buffer, std::string(valid ? valid : ""), tag_name);
   g_free(valid);
 
+  GtkTextIter end;
   gtk_text_buffer_get_end_iter(buffer, &end);
   GtkTextMark* mark = gtk_text_buffer_create_mark(buffer, nullptr, &end, FALSE);
   gtk_text_view_scroll_mark_onscreen(GTK_TEXT_VIEW(state->output_view), mark);
@@ -4382,8 +4590,28 @@ static std::vector<std::string> get_member_completions(const std::string& owner)
                  "orange", "purple", "pink", "gray", "darkgray", "lime", "teal",
                  "gold", "silver", "navy", "new", "rgb", "hex", "paint"}},
       {"Color3", {"new", "fromRGB", "fromHSV", "fromHSL", "fromHex"}},
-      {"task", {"wait", "spawn", "delay", "runFile", "cancel", "wake", "join"}},
-      {"io", {"read", "write", "open"}},
+      {"task", {"wait", "spawn", "defer", "delay", "runFile", "cancel", "wake", "join"}},
+      {"io", {"read", "richRead", "write", "richWrite", "open"}},
+      {"bit32", {"band", "bor", "bxor", "bnot", "btest", "lshift", "rshift",
+                 "arshift", "lrotate", "rrotate", "extract", "replace",
+                 "countlz", "countrz"}},
+      {"chrono", {"now", "clock", "ms", "since", "date", "format", "parts",
+                  "sleep", "measure"}},
+      {"json", {"encode", "decode", "tryDecode"}},
+      {"fs", {"exists", "isFile", "isDir", "readText", "writeText", "richWriteText",
+              "appendText", "mkdir", "remove", "rename", "copy", "listDir",
+              "cwd", "join", "basename", "dirname", "ext", "abspath", "size"}},
+      {"tagger", {"add", "remove", "has", "get", "getTags", "clear", "allTags",
+                  "onAdded", "onRemoved"}},
+      {"decay", {"after", "addItem", "cancel", "remaining", "count", "clear"}},
+      {"signal", {"new"}},
+      {"coroutine", {"create", "resume", "yield", "status", "wrap", "running",
+                     "isyieldable", "close"}},
+      {"flow", {"create", "yield", "from", "range"}},
+      {"touch", {"count", "isTouching", "fingers", "enabled", "simulateWithMouse",
+                 "longPressTime", "doubleTapTime", "onTouchDown", "onTouchMove",
+                 "onTouchUp", "onTap", "onDoubleTap", "onLongPress", "onDrag",
+                 "onPinch", "onTwoFingerDrag"}},
   };
   auto it = kMembers.find(owner);
   if (it != kMembers.end()) return it->second;
@@ -4391,7 +4619,7 @@ static std::vector<std::string> get_member_completions(const std::string& owner)
           "color", "material", "texture", "reflectance", "transparency",
           "anchored", "mass", "massless", "materialAffectsMass", "gravityScale",
           "render", "focus", "unfocusOnHide", "visible", "velocity",
-          "add", "remove", "run", "step", "stop", "gui", "mouse", "camera",
+          "add", "remove", "destroy", "run", "step", "stop", "gui", "mouse", "touch", "camera", "objects", "backfaceCulling", "doubleSided", "addTag", "removeTag", "hasTag", "getTags", "richWrite", "connect", "once", "fire", "disconnect", "next", "reset", "take", "collect",
           "raycast", "intersects", "getCollisions", "isKeyDown", "wasKeyPressed",
           "wasKeyReleased", "getVisibleObjects", "isVisible", "setSkybox", "setResolution", "maximize", "restore", "maximized", "fullscreen",
           "setIcon", "playSound", "playAnimation", "emit", "clear",
@@ -5011,6 +5239,11 @@ static std::vector<ScanTok> tokenize_for_diagnostics(const std::string& src) {
         while (i < n && (std::isxdigit(static_cast<unsigned char>(src[i])) || src[i] == '_')) {
           ++i; ++col;
         }
+      } else if (ch == '0' && (nxt == 'b' || nxt == 'B')) {
+        i += 2; col += 2;
+        while (i < n && (src[i] == '0' || src[i] == '1' || src[i] == '_')) {
+          ++i; ++col;
+        }
       } else {
         bool seen_dot = (ch == '.');
         ++i; ++col;
@@ -5036,6 +5269,9 @@ static std::vector<ScanTok> tokenize_for_diagnostics(const std::string& src) {
     if ((ch == '-' && nxt == '?' && nxt2 == '-') ||
         (ch == '?' && nxt == '?' && nxt2 == '=') ||
         (ch == '\\' && nxt == '/' && nxt2 == '=') ||
+        (ch == '\\' && nxt == '|' && nxt2 == '=') ||
+        (ch == '<' && nxt == '<' && nxt2 == '=') ||
+        (ch == '>' && nxt == '>' && nxt2 == '=') ||
         (ch == '*' && nxt == '*' && nxt2 == '=') ||
         (ch == '/' && nxt == '/' && nxt2 == '=')) {
       toks.push_back({STK_OP, src.substr(i, 3), line, sc, sc + 3});
@@ -5049,7 +5285,11 @@ static std::vector<ScanTok> tokenize_for_diagnostics(const std::string& src) {
         (ch == '>' && nxt == '=') ||
         (ch == '?' && (nxt == '?' || nxt == '.' || nxt == '[')) ||
         (ch == '.' && nxt == '.') ||
-        (ch == '\\' && nxt == '/') ||
+        (ch == '\\' && (nxt == '/' || nxt == '|')) ||
+        (ch == '<' && nxt == '<') ||
+        (ch == '>' && nxt == '>') ||
+        (ch == '&' && nxt == '=') ||
+        (ch == '^' && nxt == '=') ||
         (ch == '*' && (nxt == '*' || nxt == '=')) ||
         (ch == '/' && (nxt == '/' || nxt == '=')) ||
         (ch == '+' && nxt == '=') ||
@@ -5081,8 +5321,11 @@ static bool is_olitin_reserved_or_builtin(const std::string& w) {
       "int", "integer", "float", "string", "str", "bool", "boolean", "table", "color",
       "print", "input", "richPrint", "richInput", "richFormat", "wait",
       "type", "isinstance", "tostring", "toint", "tofloat", "tobool",
-      "len", "pairs", "ipairs", "range", "error", "require",
-      "io", "math", "Color3", "task", "Parent"
+      "len", "pairs", "ipairs", "range", "error", "richError",
+      "warn", "richWarn", "assert", "require",
+      "band", "bor", "bxor", "bnot", "lshift", "rshift",
+      "io", "math", "Color3", "task", "bit32", "chrono", "json", "fs",
+      "tagger", "decay", "signal", "coroutine", "flow", "Parent"
   };
   if (kAll.count(w)) return true;
   if (w.size() > 6 && w.compare(0, 6, "Parent") == 0) {
@@ -5116,7 +5359,8 @@ static bool is_known_olitin_tag(const std::string& tag_with_at) {
 static bool is_assign_op_diag(const std::string& op) {
   return op == "=" || op == "+=" || op == "-=" || op == "*=" ||
          op == "/=" || op == "//=" || op == "%=" || op == "**=" ||
-         op == "\\/=" || op == "?""?=";
+         op == "\\/=" || op == "?""?=" || op == "&=" || op == "\\|=" ||
+         op == "^=" || op == "<<=" || op == ">>=";
 }
 
 static bool is_zero_numeric_literal(const std::string& lit) {
@@ -5564,20 +5808,18 @@ static void run_semantic_diagnostics(IdeState* state, EditorTab* tab,
   // PASS 2: Semantic & Lint Validation (Errors + Warnings)
   ctx_stack.clear();
   paren_d = 0; brack_d = 0; brace_d = 0;
-  int func_depth = 0, loop_depth = 0, switch_depth = 0;
+  int loop_depth = 0, switch_depth = 0;
 
   auto push_ctx = [&](CtxKind c) {
     ctx_stack.push_back({c, paren_d, brack_d, brace_d, false, false});
-    if (c == CTX_FUNC) ++func_depth;
-    else if (c == CTX_LOOP) ++loop_depth;
+    if (c == CTX_LOOP) ++loop_depth;
     else if (c == CTX_SWITCH) ++switch_depth;
   };
   auto pop_ctx = [&]() {
     if (ctx_stack.empty()) return;
     CtxKind c = ctx_stack.back().kind;
     ctx_stack.pop_back();
-    if (c == CTX_FUNC && func_depth > 0) --func_depth;
-    else if (c == CTX_LOOP && loop_depth > 0) --loop_depth;
+    if (c == CTX_LOOP && loop_depth > 0) --loop_depth;
     else if (c == CTX_SWITCH && switch_depth > 0) --switch_depth;
   };
 
@@ -5706,12 +5948,7 @@ static void run_semantic_diagnostics(IdeState* state, EditorTab* tab,
           }
           if (stmt_start && !ctx_stack.empty()) ctx_stack.back().terminated = true;
         } else if (tk.text == "return" || tk.text == "selfReturn") {
-          if (func_depth == 0) {
-            push_diag({tk.line, tk.col, tk.end_col,
-                       tr(state, "'return' yalnızca bir fonksiyon içinde kullanılabilir.",
-                          "'return' can only be used inside a function."),
-                       false, false});
-          }
+          // Olitin allows `return` (exit chunk/function) and `selfReturn` (exit block & pass value) anywhere
           if (stmt_start && !ctx_stack.empty()) ctx_stack.back().terminated = true;
         } else if (tk.text == "throw") {
           if (stmt_start && !ctx_stack.empty()) ctx_stack.back().terminated = true;
@@ -8385,7 +8622,7 @@ static void activate(GtkApplication* app, gpointer data) {
   gtk_widget_add_css_class(brand_olitin, "brand-olitin");
   GtkWidget* brand_studio = gtk_label_new("STUDIO");
   gtk_widget_add_css_class(brand_studio, "brand-studio");
-  GtkWidget* brand_ver = gtk_label_new("v0.5.61");
+  GtkWidget* brand_ver = gtk_label_new("v0.5.7");
   gtk_widget_add_css_class(brand_ver, "brand-ver");
   gtk_box_append(GTK_BOX(brand), logo_frame);
   gtk_box_append(GTK_BOX(brand), brand_olitin);
@@ -9080,8 +9317,8 @@ static void activate(GtkApplication* app, gpointer data) {
   }
   set_output(state,
              tr(state,
-                "❯ Olitin Studio (Olitin v0.5.61) hazır.\nÇalıştırmak için F5 tuşuna bas.\n",
-                "❯ Olitin Studio (Olitin v0.5.61) ready.\nPress F5 to run.\n"),
+                "❯ Olitin Studio (Olitin v0.5.7) hazır.\nÇalıştırmak için F5 tuşuna bas.\n",
+                "❯ Olitin Studio (Olitin v0.5.7) ready.\nPress F5 to run.\n"),
              "meta");
   if (state->show_all_files && state->show_all_button) {
     gtk_widget_add_css_class(state->show_all_button, "active-mini");

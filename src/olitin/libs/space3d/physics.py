@@ -168,6 +168,7 @@ class Object3D:
         visible: bool = True,
         render: bool = True,
         unfocus_on_hide: bool = False,
+        double_sided: bool | None = None,
         scene=None,
     ):
         self.mesh = mesh
@@ -199,6 +200,10 @@ class Object3D:
         self.visible = bool(visible)
         self.render = bool(render)
         self.unfocus_on_hide = bool(unfocus_on_hide)
+        if double_sided is None:
+            self.double_sided = (mesh.name.lower() == "plane") or (self._material == "Glass")
+        else:
+            self.double_sided = bool(double_sided)
         self.scene = scene
         self._links: list[MutualLink] = []
         self.emitters: list[object] = []
@@ -377,6 +382,8 @@ class Object3D:
 
 
 def step_scene_physics(scene, dt: float) -> None:
+    if hasattr(scene, 'touch') and scene.touch is not None:
+        scene.touch.update(dt)
     dt = max(0.0, min(0.05, float(dt)))
     if dt <= 0.0:
         return

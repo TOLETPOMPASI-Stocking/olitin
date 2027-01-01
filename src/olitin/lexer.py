@@ -152,7 +152,34 @@ class Lexer:
                 else:
                     self.tokens.append(Token(TokenKind.ROOT, "\\/", line, column))
                 return
+            if self._peek(1) == "|":
+                self._bump()
+                self._bump()
+                if self._peek() == "=":
+                    self._bump()
+                    self.tokens.append(Token(TokenKind.BIT_OR_EQUAL, "\\|=", line, column))
+                else:
+                    self.tokens.append(Token(TokenKind.BIT_OR, "\\|", line, column))
+                return
             raise OlitinError(f"unexpected character {ch!r}", line, column, self.filename)
+
+        if ch == "&":
+            self._bump()
+            if self._peek() == "=":
+                self._bump()
+                self.tokens.append(Token(TokenKind.BIT_AND_EQUAL, "&=", line, column))
+            else:
+                self.tokens.append(Token(TokenKind.BIT_AND, "&", line, column))
+            return
+
+        if ch == "^":
+            self._bump()
+            if self._peek() == "=":
+                self._bump()
+                self.tokens.append(Token(TokenKind.BIT_XOR_EQUAL, "^=", line, column))
+            else:
+                self.tokens.append(Token(TokenKind.BIT_XOR, "^", line, column))
+            return
 
         if ch == ".":
             if self._peek(1) == ".":
@@ -268,17 +295,33 @@ class Lexer:
                 return
             raise OlitinError(f"unexpected character {ch!r}", line, column, self.filename)
 
-        if ch in ("!", "~"):
+        if ch == "!":
             if self._peek(1) == "=":
                 self._bump()
                 self._bump()
-                self.tokens.append(Token(TokenKind.BANGEQ, f"{ch}=", line, column))
+                self.tokens.append(Token(TokenKind.BANGEQ, "!=", line, column))
                 return
             raise OlitinError(f"unexpected character {ch!r}", line, column, self.filename)
 
-        if ch == "<":
+        if ch == "~":
             self._bump()
             if self._peek() == "=":
+                self._bump()
+                self.tokens.append(Token(TokenKind.BANGEQ, "~=", line, column))
+            else:
+                self.tokens.append(Token(TokenKind.BIT_NOT, "~", line, column))
+            return
+
+        if ch == "<":
+            self._bump()
+            if self._peek() == "<":
+                self._bump()
+                if self._peek() == "=":
+                    self._bump()
+                    self.tokens.append(Token(TokenKind.LSHIFT_EQUAL, "<<=", line, column))
+                else:
+                    self.tokens.append(Token(TokenKind.LSHIFT, "<<", line, column))
+            elif self._peek() == "=":
                 self._bump()
                 self.tokens.append(Token(TokenKind.LTE, "<=", line, column))
             else:
@@ -287,7 +330,14 @@ class Lexer:
 
         if ch == ">":
             self._bump()
-            if self._peek() == "=":
+            if self._peek() == ">":
+                self._bump()
+                if self._peek() == "=":
+                    self._bump()
+                    self.tokens.append(Token(TokenKind.RSHIFT_EQUAL, ">>=", line, column))
+                else:
+                    self.tokens.append(Token(TokenKind.RSHIFT, ">>", line, column))
+            elif self._peek() == "=":
                 self._bump()
                 self.tokens.append(Token(TokenKind.GTE, ">=", line, column))
             else:
@@ -416,6 +466,22 @@ class Lexer:
 
     def _number(self) -> None:
         line, column = self.line, self.column
+        # Hexadecimal (0xFF) and Binary (0b1010) integer literals (v0.5.7)
+        if self._peek() == "0" and self._peek(1) in ("x", "X", "b", "B"):
+            self._bump()
+            base_ch = self._bump().lower()
+            base = 16 if base_ch == "x" else 2
+            valid = "0123456789abcdefABCDEF_" if base == 16 else "01_"
+            digits: list[str] = []
+            while self._peek() and self._peek() in valid:
+                ch = self._bump()
+                if ch != "_":
+                    digits.append(ch)
+            if not digits:
+                raise OlitinError(f"invalid base-{base} integer literal", line, column, self.filename)
+            self.tokens.append(Token(TokenKind.INT, int("".join(digits), base), line, column))
+            return
+
         text: list[str] = []
         has_dot = False
         if self._peek() == ".":

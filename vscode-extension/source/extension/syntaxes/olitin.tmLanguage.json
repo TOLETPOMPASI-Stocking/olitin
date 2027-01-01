@@ -133,7 +133,7 @@
       "patterns": [
         {
           "name": "constant.numeric.olitin",
-          "match": "\\b0[xX][0-9a-fA-F_]+\\b|\\b\\d+(?:\\.\\d+)?(?:ir[1-9][0-9]*|fri|ir|fr|i|f)?\\b|\\B\\.\\d+(?:ir[1-9][0-9]*|fri|ir|fr|i|f)?\\b"
+          "match": "\\b0[xX][0-9a-fA-F_]+\\b|\\b0[bB][01_]+\\b|\\b\\d+(?:\\.\\d+)?(?:ir[1-9][0-9]*|fri|ir|fr|i|f)?\\b|\\B\\.\\d+(?:ir[1-9][0-9]*|fri|ir|fr|i|f)?\\b"
         }
       ]
     },
@@ -355,7 +355,7 @@
         {
           "comment": "Logical operators (and, or, not) styled via keyword.operator.expression so VS Code Dark Modern / Dark+ highlights them cleanly",
           "name": "keyword.operator.expression.logical.olitin",
-          "match": "(?<!\\.)\\b(and|or|not)\\b"
+          "match": "(?<!\\.)\\b(and|or|not|band|bor|bxor|bnot|lshift|rshift)\\b"
         },
         {
           "name": "variable.language.this.olitin",
@@ -368,15 +368,15 @@
         {
           "comment": "Standard library namespaces used with member dot (e.g. color.gold, string.upper, table.insert)",
           "name": "support.class.library.olitin",
-          "match": "(?<!\\.)\\b(math|table|string|color|Color3|io|task|glide|space3d)\\b(?=\\.)"
+          "match": "(?<!\\.)\\b(math|table|string|color|Color3|io|task|bit32|chrono|json|fs|tagger|decay|signal|coroutine|flow|glide|space3d)\\b(?=\\.)"
         },
         {
           "name": "support.function.builtin.olitin",
-          "match": "(?<!\\.)\\b(print|input|richPrint|richInput|richFormat|wait|type|isinstance|tostring|toint|tofloat|tobool|len|pairs|ipairs|range|error|require)\\b"
+          "match": "(?<!\\.)\\b(print|input|richPrint|richInput|richFormat|warn|richWarn|error|richError|assert|wait|type|isinstance|tostring|toint|tofloat|tobool|len|pairs|ipairs|range|require)\\b"
         },
         {
           "name": "support.class.library.olitin",
-          "match": "(?<!\\.)\\b(math|Color3|io|task|glide|Glide|space3d|Vec3|Vec2|Mesh|Scene|Object3D|Camera|Material|Texture|Skybox|Sound|Weld|Link|Bone|Mouse|MouseBehavior|GUI|UIElement|Frame|TextLabel|TextButton|ImageLabel|ImageButton|ProgressBar|TextBox|ScrollingFrame|BillboardGui|UIListLayout|UIGridLayout|UICorner|UIStroke|UIShadow|UIPadding|UIGradient|UIScale|UIAspectRatioConstraint|ParticleEmitter2D|ParticleEmitter3D)\\b"
+          "match": "(?<!\\.)\\b(math|Color3|io|task|bit32|chrono|json|fs|tagger|decay|signal|coroutine|flow|glide|Glide|space3d|Vec3|Vec2|Mesh|Scene|Object3D|Camera|Material|Texture|Skybox|Sound|Weld|Link|Bone|Mouse|Touch|MouseBehavior|GUI|UIElement|Frame|TextLabel|TextButton|ImageLabel|ImageButton|ProgressBar|TextBox|ScrollingFrame|BillboardGui|UIListLayout|UIGridLayout|UICorner|UIStroke|UIShadow|UIPadding|UIGradient|UIScale|UIAspectRatioConstraint|ParticleEmitter2D|ParticleEmitter3D)\\b"
         }
       ]
     },
@@ -436,11 +436,11 @@
         {
           "comment": "Special Olitin expression operators (-?-, ??, ??=, ?., ?[, \\/, \\/=)",
           "name": "keyword.operator.expression.olitin",
-          "match": "-\\?-|\\\\/=|\\\\/|\\?\\?=|\\?\\?|\\?\\.|\\?\\["
+          "match": "-\\?-|\\\\/=|\\\\/|\\\\\\|=|\\\\\\||\\?\\?=|\\?\\?|\\?\\.|\\?\\["
         },
         {
           "name": "keyword.operator.olitin",
-          "match": "==|!=|~=|<=|>=|\\*\\*=|//=|\\+=|-=|\\*=|/=|%=|\\*\\*|//|\\.\\.|[=+\\-*/%<>]"
+          "match": "==|!=|~=|<<=|>>=|<=|>=|\\*\\*=|//=|\\+=|-=|\\*=|/=|%=|&=|\\^=|\\*\\*|//|<<|>>|\\.\\.|[=+\\-*/%<>&^~]"
         }
       ]
     }

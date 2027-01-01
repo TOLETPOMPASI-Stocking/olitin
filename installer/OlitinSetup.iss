@@ -1,10 +1,10 @@
-; Olitin 0.5.61 Windows Installer Script for Inno Setup (https://jrsoftware.org/isinfo.php)
-; To build OlitinSetup-0.5.61.exe:
+; Olitin 0.5.7 Windows Installer Script for Inno Setup (https://jrsoftware.org/isinfo.php)
+; To build OlitinSetup-0.5.7.exe:
 ;   1. Make sure olitin.exe exists in Current\ (run installer\install_olitin.bat once to build it).
 ;   2. Open Current\installer\OlitinSetup.iss in Inno Setup Compiler and press Ctrl+F9 (Compile).
 
 #define MyAppName "Olitin"
-#define MyAppVersion "0.5.61"
+#define MyAppVersion "0.5.7"
 #define MyAppPublisher "Olitin Language Project"
 #define MyAppExeName "olitin.exe"
 
@@ -50,7 +50,7 @@ Source: "..\src\*"; DestDir: "{app}\src"; Flags: ignoreversion recursesubdirs cr
 Source: "..\python\*"; DestDir: "{app}\python"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\examples\*"; DestDir: "{app}\examples"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\vscode-extension\olitin-vscode-0.5.61.vsix"; DestDir: "{app}\vscode-extension"; Flags: ignoreversion
+Source: "..\vscode-extension\olitin-vscode-0.5.7.vsix"; DestDir: "{app}\vscode-extension"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Olitin {#MyAppVersion}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\assets\olitin.ico"
@@ -68,7 +68,7 @@ Root: HKA; Subkey: "Software\Classes\.olitin"; ValueType: string; ValueName: "";
 
 [Run]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$p=[Environment]::GetEnvironmentVariable('Path','User'); $a='{app}'; $list=@(); if ($p) {{ $list=@($p -split ';' | Where-Object {{ $_ -and $_.Trim() -ne '' }) }; if ($list -notcontains $a) {{ [Environment]::SetEnvironmentVariable('Path', (($list + $a) -join ';'), 'User') }"""; Flags: runhidden; Tasks: addtopath
-Filename: "cmd.exe"; Parameters: "/C where code >nul 2>nul && code --install-extension ""{app}\vscode-extension\olitin-vscode-0.5.61.vsix"" --force"; Flags: runhidden; Tasks: vscodeext
+Filename: "cmd.exe"; Parameters: "/C where code >nul 2>nul && code --install-extension ""{app}\vscode-extension\olitin-vscode-0.5.7.vsix"" --force"; Flags: runhidden; Tasks: vscodeext
 
 [UninstallRun]
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""$p=[Environment]::GetEnvironmentVariable('Path','User'); if ($p) {{ $new=($p -split ';' | Where-Object {{ $_ -and $_.TrimEnd('\') -ine '{app}'.TrimEnd('\') }) -join ';'; [Environment]::SetEnvironmentVariable('Path', $new, 'User') }"""; Flags: runhidden; RunOnceId: "RemoveOlitinPath"

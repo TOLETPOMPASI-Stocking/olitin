@@ -326,26 +326,25 @@ class GUIManager:
         self.focused_textbox = None
 
     def all_visible_elements(self) -> list[UIElement]:
-        """Return all rendered elements sorted by (z_index, tree order)."""
+        """Return all rendered elements in hierarchical Z-order (parent always before its children, siblings sorted by z_index)."""
         self.update_layout()
-        flat: list[tuple[int, int, UIElement]] = []
-        counter = [0]
+        ordered: list[UIElement] = []
 
-        def walk(el: UIElement, parent_ok: bool):
-            if not parent_ok or not el.visible or not el.render:
+        def walk(el: UIElement):
+            if not el.visible or not el.render:
                 return
             if el.kind == "BillboardGui" and not el._billboard_visible:
                 return
-            idx = counter[0]
-            counter[0] += 1
-            flat.append((el.z_index, idx, el))
-            for ch in el.children:
-                walk(ch, True)
+            ordered.append(el)
+            if el.children:
+                kids = sorted(enumerate(el.children), key=lambda pair: (pair[1].z_index, pair[0]))
+                for _, ch in kids:
+                    walk(ch)
 
-        for r in self.roots:
-            walk(r, True)
-        flat.sort(key=lambda t: (t[0], t[1]))
-        return [t[2] for t in flat]
+        roots_sorted = sorted(enumerate(self.roots), key=lambda pair: (pair[1].z_index, pair[0]))
+        for _, r in roots_sorted:
+            walk(r)
+        return ordered
 
     def update_textures(self, dt: float) -> None:
         def walk(el: UIElement):
@@ -575,20 +574,70 @@ class GUIManager:
         return False
 
 
-# --- Pygame / OpenGL Overlay GUI Renderer ---
+# --- Pygame / OpenGL Overlay GUI Renderer (with Global Caches for 60+ FPS) ---
 
-def render_gui_to_pygame_surface(scene, target_surf, ui_particles_fn=None) -> None:
-    """Draw all visible GUI elements (with UIShadow, UICorner, UIGradient, UIStroke, Text, Images, ProgressBar) onto a Pygame surface."""
+_GUI_FONT_CACHE: dict[tuple[int, bool], object] = {}
+_GUI_TEXT_CACHE: dict[tuple[str, int, bool, int, int, int], object] = {}
+_GUI_GRAD_CACHE: dict[tuple, object] = {}
+_GUI_IMG_CACHE: dict[tuple[int, int, int, int], object] = {}
+
+
+def _get_cached_font(sz: int, bold: bool):
+    import pygame
+    key = (sz, bold)
+    fnt = _GUI_FONT_CACHE.get(key)
+    if fnt is None:
+        fnt = pygame.font.SysFont("segoeui,arial,dejavusans", sz, bold=bold)
+        _GUI_FONT_CACHE[key] = fnt
+    return fnt
+
+
+def _get_cached_text(text: str, sz: int, bold: bool, rgb: tuple[int, int, int]):
+    key = (text, sz, bold, rgb[0], rgb[1], rgb[2])
+    surf = _GUI_TEXT_CACHE.get(key)
+    if surf is None:
+        if len(_GUI_TEXT_CACHE) > 256:
+            _GUI_TEXT_CACHE.clear()
+        surf = _get_cached_font(sz, bold).render(text, True, rgb)
+        _GUI_TEXT_CACHE[key] = surf
+    return surf
+
+
+def _get_cached_gradient(iw: int, ih: int, ca: Color, cb: Color, rot: float, alpha: int):
+    import pygame
+    key = (iw, ih, ca.r255, ca.g255, ca.b255, cb.r255, cb.g255, cb.b255, int(round(rot)), alpha)
+    surf = _GUI_GRAD_CACHE.get(key)
+    if surf is None:
+        if len(_GUI_GRAD_CACHE) > 64:
+            _GUI_GRAD_CACHE.clear()
+        panel = pygame.Surface((iw, ih), pygame.SRCALPHA)
+        steps = max(2, min(24, iw if abs(math.cos(math.radians(rot))) >= 0.5 else ih))
+        vertical = abs(math.sin(math.radians(rot))) > abs(math.cos(math.radians(rot)))
+        for i in range(steps):
+            t = i / max(1, steps - 1)
+            gc = ca.lerp(cb, t)
+            if vertical:
+                y0 = int(i * ih / steps)
+                y1 = int((i + 1) * ih / steps) + 1
+                pygame.draw.rect(panel, (gc.r255, gc.g255, gc.b255, alpha), (0, y0, iw, max(1, y1 - y0)))
+            else:
+                x0 = int(i * iw / steps)
+                x1 = int((i + 1) * iw / steps) + 1
+                pygame.draw.rect(panel, (gc.r255, gc.g255, gc.b255, alpha), (x0, 0, max(1, x1 - x0), ih))
+        _GUI_GRAD_CACHE[key] = panel
+        surf = panel
+    return surf
+
+
+def render_gui_to_pygame_surface(scene, target_surf, ui_particles_fn=None, world_particles_fn=None) -> None:
+    """Draw world-space 2D particles -> 2D GUI elements -> UI-space particles in clean back-to-front order."""
     import pygame
 
-    elems = scene.gui.all_visible_elements()
-    font_cache: dict[tuple[int, bool], object] = {}
+    # 1. World-space 2D billboards (smoke, clouds, mist) ALWAYS behind HUD & menus!
+    if world_particles_fn is not None:
+        world_particles_fn(target_surf)
 
-    def get_font(sz: int, bold: bool):
-        key = (sz, bold)
-        if key not in font_cache:
-            font_cache[key] = pygame.font.SysFont("segoeui,arial,dejavusans", sz, bold=bold)
-        return font_cache[key]
+    elems = scene.gui.all_visible_elements()
 
     for el in elems:
         if el.kind == "BillboardGui":
@@ -625,24 +674,15 @@ def render_gui_to_pygame_surface(scene, target_surf, ui_particles_fn=None) -> No
 
         alpha = int(max(0.0, min(1.0, 1.0 - el.transparency)) * 255)
         if alpha > 0:
-            panel = pygame.Surface((iw, ih), pygame.SRCALPHA)
             if grad is not None:
-                steps = max(2, min(32, iw if abs(math.cos(math.radians(grad.rotation))) >= 0.5 else ih))
-                vertical = abs(math.sin(math.radians(grad.rotation))) > abs(math.cos(math.radians(grad.rotation)))
-                for i in range(steps):
-                    t = i / max(1, steps - 1)
-                    gc = grad.color_a.lerp(grad.color_b, t)
-                    if vertical:
-                        y0 = int(i * ih / steps)
-                        y1 = int((i + 1) * ih / steps) + 1
-                        pygame.draw.rect(panel, (gc.r255, gc.g255, gc.b255, alpha), (0, y0, iw, max(1, y1 - y0)))
-                    else:
-                        x0 = int(i * iw / steps)
-                        x1 = int((i + 1) * iw / steps) + 1
-                        pygame.draw.rect(panel, (gc.r255, gc.g255, gc.b255, alpha), (x0, 0, max(1, x1 - x0), ih))
+                panel = _get_cached_gradient(iw, ih, grad.color_a, grad.color_b, grad.rotation, alpha)
+                target_surf.blit(panel, (ix, iy))
+            elif alpha >= 254:
+                pygame.draw.rect(target_surf, (bg_c.r255, bg_c.g255, bg_c.b255, 255), (ix, iy, iw, ih), border_radius=rad)
             else:
+                panel = pygame.Surface((iw, ih), pygame.SRCALPHA)
                 pygame.draw.rect(panel, (bg_c.r255, bg_c.g255, bg_c.b255, alpha), (0, 0, iw, ih), border_radius=rad)
-            target_surf.blit(panel, (ix, iy))
+                target_surf.blit(panel, (ix, iy))
 
         # 3. ProgressBar fill
         if el.kind == "ProgressBar":
@@ -656,11 +696,21 @@ def render_gui_to_pygame_surface(scene, target_surf, ui_particles_fn=None) -> No
         # 4. ImageLabel / ImageButton texture (including AnimatedTexture!)
         if el.kind in ("ImageLabel", "ImageButton") and el.image is not None:
             tex = el.image
-            img_s = pygame.image.frombuffer(tex.pixels, (tex.width, tex.height), "RGBA")
-            img_s = pygame.transform.smoothscale(img_s, (iw, ih))
+            ver = getattr(tex, "_gl_version", 0)
+            ikey = (id(tex), ver, iw, ih)
+            img_s = _GUI_IMG_CACHE.get(ikey)
+            if img_s is None:
+                if len(_GUI_IMG_CACHE) > 64:
+                    _GUI_IMG_CACHE.clear()
+                raw_s = pygame.image.frombuffer(tex.pixels, (tex.width, tex.height), "RGBA")
+                img_s = pygame.transform.smoothscale(raw_s, (iw, ih))
+                _GUI_IMG_CACHE[ikey] = img_s
             if alpha < 255:
-                img_s.set_alpha(alpha)
-            target_surf.blit(img_s, (ix, iy))
+                tmp = img_s.copy()
+                tmp.set_alpha(alpha)
+                target_surf.blit(tmp, (ix, iy))
+            else:
+                target_surf.blit(img_s, (ix, iy))
 
         # 5. Text (TextLabel, TextButton, TextBox, ProgressBar with showText)
         display_txt = el.text
@@ -676,8 +726,7 @@ def render_gui_to_pygame_surface(scene, target_surf, ui_particles_fn=None) -> No
             display_txt = f"{int(round(el.value))}/{int(round(el.max_value))}"
 
         if display_txt:
-            fnt = get_font(el.font_size, el.bold)
-            ts = fnt.render(display_txt, True, (txt_col.r255, txt_col.g255, txt_col.b255))
+            ts = _get_cached_text(display_txt, el.font_size, el.bold, (txt_col.r255, txt_col.g255, txt_col.b255))
             ty = iy + (ih - ts.get_height()) // 2
             al = el.align.lower()
             if al == "left":

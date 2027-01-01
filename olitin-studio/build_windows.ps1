@@ -7,6 +7,7 @@
 #>
 param(
     [switch]$Bundle,
+    [switch]$Install,
     [string]$MsysRoot = "C:\msys64",
     [ValidateSet("ucrt64", "mingw64")]
     [string]$Env = "ucrt64"
@@ -28,6 +29,9 @@ if (-not (Test-Path (Join-Path $BinDir "g++.exe"))) {
 
 $env:PATH = "$BinDir;$env:PATH"
 $env:PKG_CONFIG_PATH = Join-Path $Prefix "lib\pkgconfig"
+
+# Stop any running olitin-studio.exe so ld.exe does not hit Permission denied
+Stop-Process -Name "olitin-studio" -Force -ErrorAction SilentlyContinue
 
 $BuildDir = Join-Path $StudioDir "build"
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
@@ -63,6 +67,28 @@ if ($LASTEXITCODE -ne 0) {
 Copy-Item (Join-Path $StudioDir "olitin_logo.png") (Join-Path $BuildDir "olitin_logo.png") -Force
 Copy-Item (Join-Path $StudioDir "olitin_icon_128.png") (Join-Path $BuildDir "olitin_icon_128.png") -Force
 Write-Host "[OK] Built: $OutExe" -ForegroundColor Green
+
+
+# 2b. Optional -Install: sync newly compiled exe to installed Desktop/Start Menu Olitin Studio folder
+if ($Install) {
+    $ws = New-Object -ComObject WScript.Shell
+    $lnk = Get-ChildItem "$env:USERPROFILE\Desktop","C:\Users\Public\Desktop" -Filter "Olitin Studio*.lnk" -ErrorAction SilentlyContinue | Select-Object -First 1
+    $targetExe = $null
+    if ($lnk) {
+        $targetExe = $ws.CreateShortcut($lnk.FullName).TargetPath
+    }
+    if (-not $targetExe -or -not (Test-Path $targetExe)) {
+        foreach ($cand in @("$env:LOCALAPPDATA\Programs\Olitin Studio\olitin-studio.exe", "C:\Program Files\Olitin Studio\olitin-studio.exe")) {
+            if (Test-Path $cand) { $targetExe = $cand; break }
+        }
+    }
+    if ($targetExe -and (Test-Path $targetExe)) {
+        Copy-Item $OutExe $targetExe -Force
+        Write-Host "[OK] Updated installed shortcut target: $targetExe" -ForegroundColor Green
+    } else {
+        Write-Host "[!] Installed Olitin Studio shortcut not found; run Inno Setup installer first." -ForegroundColor Yellow
+    }
+}
 
 # 3. Standalone portable bundle (`build\dist-windows\`) with ALL GTK 4 DLLs, loaders, helpers & schemas
 if ($Bundle) {
@@ -147,7 +173,7 @@ if ($Bundle) {
     }
 
     Write-Host "[OK] Standalone folder ready: $DistDir" -ForegroundColor Green
-    Write-Host "Next: Open ..\installer\OlitinStudioSetup.iss in Inno Setup and press Ctrl+F9 to build OlitinStudioSetup-0.5.6.exe!" -ForegroundColor Cyan
+    Write-Host "Next: Open ..\installer\OlitinStudioSetup.iss in Inno Setup and press Ctrl+F9 to build OlitinStudioSetup-0.5.61.exe!" -ForegroundColor Cyan
 } else {
     Write-Host "Run now:  & `"$OutExe`"" -ForegroundColor Gray
     Write-Host "Portable: .\build_windows.ps1 -Bundle" -ForegroundColor Gray

@@ -213,6 +213,26 @@ class ParticleEmitter2D:
                 p.vel3 = p.vel3 + grav3 * dt
                 p.pos3 = p.pos3 + p.vel3 * dt
 
+    def iter_world_3d_items(self):
+        """Yield (world_pos, size_raw, color, alpha, rotation_deg) for 3D-world billboard particles (hardware depth-tested in OpenGL)."""
+        if not self.render or self.is_ui_mode:
+            return
+        org3 = self._origin_3d()
+        for p in self._pool:
+            if not p.alive:
+                continue
+            t = max(0.0, min(1.0, p.age / max(1e-6, p.lifetime)))
+            col = self.color_start.lerp(self.color_end, t)
+            trans = self.transparency_start + (self.transparency_end - self.transparency_start) * t
+            alpha = max(0.0, min(1.0, 1.0 - trans))
+            if alpha <= 0.01:
+                continue
+            sz = self.size_start + (self.size_end - self.size_start) * t
+            if sz <= 0.01:
+                continue
+            wp = (org3 + p.pos3) if self.locked_to_object else p.pos3
+            yield (wp, sz, col, alpha, p.rotation)
+
     def iter_render_items(self):
         """Yield (screen_x, screen_y, size_px, color, alpha, rotation_deg, depth) for all live particles."""
         if not self.render:
@@ -495,41 +515,83 @@ class ParticleEmitter3D:
                     target_surf.blit(s, (mx, my))
 
 
-def render_2d_particles_pygame(scene, target_surf) -> None:
-    """Draw all active ParticleEmitter2D particles AND UI-mode ParticleEmitter3D particles onto a Pygame surface."""
+_PARTICLE_BASE_TEX_CACHE: dict[tuple[int, int], object] = {}
+_PARTICLE_SCALED_CACHE: dict[tuple[int, int, int, int], object] = {}
+
+
+def draw_single_2d_particle_pygame(target_surf, em, sx: float, sy: float, sz: float, col, alpha: float, rot_deg: float) -> None:
     import pygame
 
-    # 1. 2D billboard/UI particles
+    sw, sh = target_surf.get_size()
+    half = sz * 0.75 + 4.0
+    if sx + half < 0.0 or sx - half > sw or sy + half < 0.0 or sy - half > sh:
+        return
+    isz = max(4, min(220, int(round(sz))))
+    a255 = int(alpha * 255)
+    if a255 <= 2:
+        return
+    if em.texture is not None:
+        tex = em.texture
+        ver = getattr(tex, "_gl_version", 0)
+        bkey = (id(tex), ver)
+        base_s = _PARTICLE_BASE_TEX_CACHE.get(bkey)
+        if base_s is None:
+            if len(_PARTICLE_BASE_TEX_CACHE) > 32:
+                _PARTICLE_BASE_TEX_CACHE.clear()
+            base_s = pygame.image.frombuffer(tex.pixels, (tex.width, tex.height), "RGBA").copy()
+            _PARTICLE_BASE_TEX_CACHE[bkey] = base_s
+
+        qsz = max(8, ((isz + 4) // 8) * 8)
+        qrot = (int(round(rot_deg / 15.0)) * 15) % 360
+        skey = (id(tex), ver, qsz, qrot)
+        s = _PARTICLE_SCALED_CACHE.get(skey)
+        if s is None:
+            if len(_PARTICLE_SCALED_CACHE) > 512:
+                _PARTICLE_SCALED_CACHE.clear()
+            s = pygame.transform.scale(base_s, (qsz, qsz))
+            if qrot != 0:
+                s = pygame.transform.rotate(s, -qrot)
+            _PARTICLE_SCALED_CACHE[skey] = s
+
+        s.set_alpha(a255)
+        target_surf.blit(s, (int(sx - s.get_width() * 0.5), int(sy - s.get_height() * 0.5)))
+    else:
+        s = pygame.Surface((isz, isz), pygame.SRCALPHA)
+        if em.shape == "square":
+            pygame.draw.rect(s, (col.r255, col.g255, col.b255, a255), (0, 0, isz, isz))
+            if abs(rot_deg) > 0.5:
+                s = pygame.transform.rotate(s, -rot_deg)
+        else:
+            pygame.draw.circle(s, (col.r255, col.g255, col.b255, a255), (isz // 2, isz // 2), max(1, isz // 2))
+        target_surf.blit(s, (int(sx - s.get_width() * 0.5), int(sy - s.get_height() * 0.5)))
+
+
+def _draw_2d_particle_batch(scene, target_surf, ui_mode_filter: bool) -> None:
     items = []
     for em in scene.emitters:
-        if isinstance(em, ParticleEmitter2D) and em.render:
+        if isinstance(em, ParticleEmitter2D) and em.render and (em.is_ui_mode == ui_mode_filter):
             for it in em.iter_render_items():
                 items.append((em, it))
     items.sort(key=lambda pair: pair[1][6], reverse=True)
 
     for em, (sx, sy, sz, col, alpha, rot_deg, _depth) in items:
-        isz = max(2, int(round(sz)))
-        a255 = int(alpha * 255)
-        if em.texture is not None:
-            tex = em.texture
-            s = pygame.image.frombuffer(tex.pixels, (tex.width, tex.height), "RGBA")
-            s = pygame.transform.smoothscale(s, (isz, isz))
-            if abs(rot_deg) > 0.5:
-                s = pygame.transform.rotate(s, -rot_deg)
-            if a255 < 255:
-                s.set_alpha(a255)
-            target_surf.blit(s, (int(sx - s.get_width() * 0.5), int(sy - s.get_height() * 0.5)))
-        else:
-            s = pygame.Surface((isz, isz), pygame.SRCALPHA)
-            if em.shape == "square":
-                pygame.draw.rect(s, (col.r255, col.g255, col.b255, a255), (0, 0, isz, isz))
-                if abs(rot_deg) > 0.5:
-                    s = pygame.transform.rotate(s, -rot_deg)
-            else:
-                pygame.draw.circle(s, (col.r255, col.g255, col.b255, a255), (isz // 2, isz // 2), max(1, isz // 2))
-            target_surf.blit(s, (int(sx - s.get_width() * 0.5), int(sy - s.get_height() * 0.5)))
+        draw_single_2d_particle_pygame(target_surf, em, sx, sy, sz, col, alpha, rot_deg)
 
-    # 2. UI-mode 3D mesh particles
+
+def render_world_2d_particles_pygame(scene, target_surf) -> None:
+    """Draw 3D-world ParticleEmitter2D billboards (smoke, mist, clouds) BEFORE 2D GUI so they stay BEHIND HUD & menus."""
+    _draw_2d_particle_batch(scene, target_surf, ui_mode_filter=False)
+
+
+def render_ui_particles_pygame(scene, target_surf) -> None:
+    """Draw UI-attached ParticleEmitter2D and UI-mode ParticleEmitter3D particles ON TOP OF GUI elements."""
+    _draw_2d_particle_batch(scene, target_surf, ui_mode_filter=True)
     for em in scene.emitters:
         if isinstance(em, ParticleEmitter3D) and em.render and em.is_ui_mode:
             em.render_ui_3d_particles_pygame(target_surf)
+
+
+def render_2d_particles_pygame(scene, target_surf) -> None:
+    """Draw all active ParticleEmitter2D particles AND UI-mode ParticleEmitter3D particles."""
+    render_world_2d_particles_pygame(scene, target_surf)
+    render_ui_particles_pygame(scene, target_surf)

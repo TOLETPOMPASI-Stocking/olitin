@@ -102,6 +102,7 @@ class MouseState:
 
         self._lock_anchor: Vec2 | None = None
         self._pending_warp: Vec2 | None = None
+        self._discard_next_motion = False
         self._visibility_dirty = True
         self._cursor_dirty = False
 
@@ -116,12 +117,15 @@ class MouseState:
         if val != self._behavior:
             self._behavior = val
             if val == "LockCurrent":
-                self._lock_anchor = self.position
+                self._lock_anchor = Vec2(float(int(round(self.position.x))), float(int(round(self.position.y))))
+                self._discard_next_motion = True
             elif val == "LockCenter":
-                self._lock_anchor = Vec2(self.scene.width * 0.5, self.scene.height * 0.5)
+                self._lock_anchor = Vec2(float(self.scene.width // 2), float(self.scene.height // 2))
                 self._pending_warp = self._lock_anchor
+                self._discard_next_motion = True
             else:
                 self._lock_anchor = None
+                self._discard_next_motion = False
 
     @property
     def visible(self) -> bool:

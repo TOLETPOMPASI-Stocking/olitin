@@ -88,6 +88,10 @@ class Scene3D:
         self.fps = float(self.target_fps)
         self.fullscreen = bool(fullscreen)
         self.resizable = bool(resizable)
+        self.maximized = False
+        self._windowed_size = (self.width, self.height)
+        self._pending_resize: tuple[int, int] | None = None
+        self._pending_maximized: bool | None = None
         self.close_keybind: str | None = close_keybind
 
         self.camera = Camera3D(scene=self)
@@ -1167,6 +1171,36 @@ def resolve_space3d_member(stdlib, target: Value, member: str, node) -> Value | 
         if member == "fps": return Value("float", sc.fps)
         if member == "fullscreen": return TRUE if sc.fullscreen else FALSE
         if member == "resizable": return TRUE if sc.resizable else FALSE
+        if member == "maximized": return TRUE if sc.maximized else FALSE
+        if member == "setResolution":
+            def _sres(a, n):
+                if len(a) < 2:
+                    raise stdlib._err("scene.setResolution() expects (width, height)", n)
+                nw = max(320, int(_num_arg(a[0], "width", interp, n)))
+                nh = max(200, int(_num_arg(a[1], "height", interp, n)))
+                sc.fullscreen = False
+                sc.maximized = False
+                sc._pending_maximized = False
+                sc._windowed_size = (nw, nh)
+                sc._pending_resize = (nw, nh)
+                sc.width, sc.height = nw, nh
+                return VOID
+            return stdlib._fn_val("Scene.setResolution", _sres)
+        if member == "maximize":
+            def _smax(a, n):
+                sc.fullscreen = False
+                sc.maximized = True
+                sc._pending_maximized = True
+                return VOID
+            return stdlib._fn_val("Scene.maximize", _smax)
+        if member == "restore":
+            def _srest(a, n):
+                sc.fullscreen = False
+                sc.maximized = False
+                sc._pending_maximized = False
+                sc._pending_resize = sc._windowed_size
+                return VOID
+            return stdlib._fn_val("Scene.restore", _srest)
         if member == "closeKeybind": return NULL if sc.close_keybind is None else Value("string", sc.close_keybind)
         if member == "icon":
             if sc.icon_texture is not None: return Value("texture", sc.icon_texture)
@@ -1449,8 +1483,27 @@ def assign_space3d_member(interp, container: Value, member: str, op: str, rhs: V
         elif member == "wireframe": sc.wireframe = is_truthy(new_val)
         elif member == "title" and new_val.kind == "string": sc.title = new_val.data
         elif member == "icon": _apply_scene_icon_val(sc, new_val, interp, target)
-        elif member == "fullscreen": sc.fullscreen = is_truthy(new_val)
+        elif member == "fullscreen":
+            sc.fullscreen = is_truthy(new_val)
+            if sc.fullscreen:
+                sc.maximized = False
+                sc._pending_maximized = None
         elif member == "resizable": sc.resizable = is_truthy(new_val)
+        elif member == "maximized":
+            sc.maximized = is_truthy(new_val)
+            if sc.maximized:
+                sc.fullscreen = False
+            sc._pending_maximized = sc.maximized
+        elif member == "width" and new_val.kind in ("int", "float"):
+            nw = max(320, int(new_val.data))
+            sc.width = nw
+            sc._windowed_size = (nw, sc.height)
+            sc._pending_resize = (nw, sc.height)
+        elif member == "height" and new_val.kind in ("int", "float"):
+            nh = max(200, int(new_val.data))
+            sc.height = nh
+            sc._windowed_size = (sc.width, nh)
+            sc._pending_resize = (sc.width, nh)
         elif member == "closeKeybind":
             sc.close_keybind = None if new_val.kind == "null" else str(new_val.data)
         elif member == "fogEnabled": sc.fog_enabled = is_truthy(new_val)

@@ -7,10 +7,13 @@ from pathlib import Path
 import sys
 import time
 
-from olitin.libs.space3d.gui import render_gui_to_pygame_surface, render_gui_to_tkinter
+from olitin.libs.space3d.gui import (
+    UICorner, UIGradient, UIShadow, UIStroke,
+    _get_cached_text, render_gui_to_pygame_surface, render_gui_to_tkinter,
+)
 from olitin.libs.space3d.input import matches_keybind, normalize_key_name
 from olitin.libs.space3d.math3d import Vec2, Vec3, basis_vectors, euler_to_matrix, mat_mul_vec3, mat_transpose_mul_vec3
-from olitin.libs.space3d.particles import ParticleEmitter3D, render_2d_particles_pygame
+from olitin.libs.space3d.particles import ParticleEmitter2D, ParticleEmitter3D, draw_single_2d_particle_pygame, render_ui_particles_pygame
 from olitin.libs.space3d.physics import Object3D, step_scene_physics
 from olitin.libs.space3d.textures import AnimatedTexture, Skybox
 
@@ -83,6 +86,26 @@ def _apply_pygame_icon_before_window(scene) -> None:
         import pygame
         surf = _load_pygame_icon_surface(scene)
         if surf is not None: pygame.display.set_icon(surf)
+    except Exception:
+        pass
+
+
+def _ensure_pygame_window_visible() -> None:
+    """Force-show and focus the newly created Pygame/SDL2 window (guards against parent STARTF_USESHOWWINDOW=SW_HIDE on Windows)."""
+    try:
+        import pygame
+        try:
+            from pygame._sdl2.video import Window as _SdlWindow
+            w = _SdlWindow.from_display_module()
+            w.show()
+            w.focus()
+        except Exception:
+            pass
+        if os.name == "nt":
+            hwnd = pygame.display.get_wm_info().get("window")
+            if hwnd:
+                ctypes.windll.user32.ShowWindow(int(hwnd), 5)  # SW_SHOW
+                ctypes.windll.user32.SetForegroundWindow(int(hwnd))
     except Exception:
         pass
 
@@ -167,12 +190,22 @@ def _handle_pygame_events(scene) -> None:
     scene._begin_frame_input()
     m = scene.mouse
 
+    win_resized_ev = getattr(pygame, "WINDOWRESIZED", -1)
+    locked_motion_pos = None
+    win_sizechg_ev = getattr(pygame, "WINDOWSIZECHANGED", -1)
+
     for ev in pygame.event.get():
         if ev.type == pygame.QUIT:
             scene.running = False
         elif ev.type == pygame.VIDEORESIZE:
             scene.width = max(64, int(ev.w))
             scene.height = max(64, int(ev.h))
+        elif ev.type in (win_resized_ev, win_sizechg_ev):
+            nw = getattr(ev, "x", getattr(ev, "w", 0))
+            nh = getattr(ev, "y", getattr(ev, "h", 0))
+            if nw >= 64 and nh >= 64:
+                scene.width = int(nw)
+                scene.height = int(nh)
         elif ev.type == pygame.KEYDOWN:
             key = normalize_key_name(pygame.key.name(ev.key))
             scene._record_key_down(key)
@@ -189,10 +222,14 @@ def _handle_pygame_events(scene) -> None:
             key = normalize_key_name(pygame.key.name(ev.key))
             scene._record_key_up(key)
         elif ev.type == pygame.MOUSEBUTTONDOWN:
+            if hasattr(ev, "pos") and m.behavior == "Default":
+                m.position = Vec2(float(ev.pos[0]), float(ev.pos[1]))
             if ev.button in (1, 2, 3):
                 b = m.record_down(ev.button)
                 scene._fire_mouse_down(b, m.position)
         elif ev.type == pygame.MOUSEBUTTONUP:
+            if hasattr(ev, "pos") and m.behavior == "Default":
+                m.position = Vec2(float(ev.pos[0]), float(ev.pos[1]))
             if ev.button in (1, 2, 3):
                 b = m.record_up(ev.button)
                 scene._fire_mouse_up(b, m.position)
@@ -201,20 +238,45 @@ def _handle_pygame_events(scene) -> None:
             scene._fire_mouse_wheel(float(ev.y))
         elif ev.type == pygame.MOUSEMOTION:
             if m.behavior in ("LockCenter", "LockCurrent"):
-                anchor = Vec2(scene.width * 0.5, scene.height * 0.5) if m.behavior == "LockCenter" else (m._lock_anchor or m.position)
-                dx = float(ev.pos[0]) - anchor.x
-                dy = float(ev.pos[1]) - anchor.y
-                if abs(dx) > 0.01 or abs(dy) > 0.01:
-                    m.delta = m.delta + Vec2(dx, dy)
-                    m.position = anchor
-                    scene._fire_mouse_move(m.position, Vec2(dx, dy))
-                    try:
-                        pygame.mouse.set_pos((int(anchor.x), int(anchor.y)))
-                    except Exception:
-                        pass
+                locked_motion_pos = (int(ev.pos[0]), int(ev.pos[1]))
             else:
                 m.record_motion(ev.pos[0], ev.pos[1], ev.rel[0], ev.rel[1])
                 scene._fire_mouse_move(m.position, Vec2(float(ev.rel[0]), float(ev.rel[1])))
+
+    if m.behavior in ("LockCenter", "LockCurrent"):
+        if m.behavior == "LockCenter":
+            ax, ay = scene.width // 2, scene.height // 2
+            m._lock_anchor = Vec2(float(ax), float(ay))
+        else:
+            la = m._lock_anchor or m.position
+            ax, ay = int(round(la.x)), int(round(la.y))
+        anchor = Vec2(float(ax), float(ay))
+        m.position = anchor
+
+        if m._discard_next_motion:
+            m._discard_next_motion = False
+            if pygame.mouse.get_focused():
+                try:
+                    pygame.mouse.set_pos((ax, ay))
+                except Exception:
+                    pass
+        elif locked_motion_pos is not None and pygame.mouse.get_focused():
+            lx, ly = locked_motion_pos
+            dx = float(lx - ax)
+            dy = float(ly - ay)
+            if dx != 0.0 or dy != 0.0:
+                m.delta = m.delta + Vec2(dx, dy)
+                scene._fire_mouse_move(anchor, Vec2(dx, dy))
+                try:
+                    pygame.mouse.set_pos((ax, ay))
+                except Exception:
+                    pass
+    elif m.behavior == "Default":
+        try:
+            mx_now, my_now = pygame.mouse.get_pos()
+            m.position = Vec2(float(mx_now), float(my_now))
+        except Exception:
+            pass
 
     # Process GUI clicks/hovers/scrolling
     scene.gui.process_pointer(
@@ -515,6 +577,134 @@ def _pygame_display_flags(scene, opengl: bool = False) -> int:
     return flags
 
 
+
+def _get_real_window_size(pygame, sdl_win) -> tuple[int, int] | None:
+    """Return the live OS window size in pixels (unlike `get_surface().get_size()`, never stale after SDL2 resize)."""
+    if sdl_win is not None:
+        try:
+            cw, ch = sdl_win.size
+            if cw >= 64 and ch >= 64:
+                return int(cw), int(ch)
+        except Exception:
+            pass
+    try:
+        cw, ch = pygame.display.get_window_size()
+        if cw >= 64 and ch >= 64:
+            return int(cw), int(ch)
+    except Exception:
+        pass
+    try:
+        surf = pygame.display.get_surface()
+        if surf is not None:
+            sw, sh = surf.get_size()
+            if sw >= 64 and sh >= 64:
+                return int(sw), int(sh)
+    except Exception:
+        pass
+    return None
+
+
+def _apply_live_window_state(scene, last_fs: bool, is_opengl: bool) -> bool:
+    """Apply live `fullscreen`, `maximized`, and `setResolution(w, h)` cleanly without breaking OpenGL or UI mouse hitboxes."""
+    import pygame
+
+    sdl_win = None
+    try:
+        from pygame._sdl2.video import Window as _SdlWindow
+        sdl_win = _SdlWindow.from_display_module()
+    except Exception:
+        sdl_win = None
+
+    changed_window = False
+
+    # 1. Fullscreen toggle (borderless desktop fullscreen preserves OpenGL VBOs/textures!)
+    if scene.fullscreen != last_fs:
+        changed_window = True
+        if is_opengl and sdl_win is not None:
+            try:
+                if scene.fullscreen:
+                    cur_sz = _get_real_window_size(pygame, sdl_win)
+                    if cur_sz is not None:
+                        scene._windowed_size = cur_sz
+                    sdl_win.set_fullscreen(True)
+                else:
+                    sdl_win.set_windowed()
+                    w, h = scene._windowed_size
+                    sdl_win.size = (int(w), int(h))
+                last_fs = scene.fullscreen
+            except Exception:
+                pygame.display.set_mode((scene.width, scene.height), _pygame_display_flags(scene, is_opengl))
+                last_fs = scene.fullscreen
+        else:
+            pygame.display.set_mode((scene.width, scene.height), _pygame_display_flags(scene, is_opengl))
+            last_fs = scene.fullscreen
+
+    # 2. Maximize / Restore (Ekranı Kapla)
+    if getattr(scene, "_pending_maximized", None) is not None:
+        want_max = bool(scene._pending_maximized)
+        scene._pending_maximized = None
+        changed_window = True
+        done = False
+        if sdl_win is not None:
+            try:
+                if want_max:
+                    sdl_win.set_windowed()
+                    sdl_win.maximize()
+                else:
+                    sdl_win.restore()
+                done = True
+            except Exception:
+                pass
+        if not done and os.name == "nt":
+            try:
+                hwnd = pygame.display.get_wm_info().get("window")
+                if hwnd:
+                    ctypes.windll.user32.ShowWindow(int(hwnd), 3 if want_max else 9)
+            except Exception:
+                pass
+
+    # 3. Resolution change (`scene.setResolution(w, h)`)
+    if getattr(scene, "_pending_resize", None) is not None:
+        nw, nh = scene._pending_resize
+        scene._pending_resize = None
+        changed_window = True
+        if is_opengl and sdl_win is not None:
+            try:
+                if not scene.fullscreen:
+                    sdl_win.restore()
+                    sdl_win.set_windowed()
+                    sdl_win.size = (int(nw), int(nh))
+            except Exception:
+                pygame.display.set_mode((int(nw), int(nh)), _pygame_display_flags(scene, is_opengl))
+        else:
+            pygame.display.set_mode((int(nw), int(nh)), _pygame_display_flags(scene, is_opengl))
+
+    # Sync `scene.width, scene.height` with the TRUE live SDL2 window size (NEVER stale `get_surface().get_size()`!)
+    real_sz = _get_real_window_size(pygame, sdl_win)
+    if real_sz is not None:
+        rw, rh = real_sz
+        if rw != scene.width or rh != scene.height:
+            scene.width, scene.height = rw, rh
+            changed_window = True
+            if not is_opengl:
+                try:
+                    surf = pygame.display.get_surface()
+                    if surf is None or surf.get_size() != (rw, rh):
+                        pygame.display.set_mode((rw, rh), _pygame_display_flags(scene, False))
+                except Exception:
+                    pass
+
+    if changed_window:
+        scene.gui.update_layout()
+        if scene.mouse.behavior == "LockCenter":
+            ax, ay = scene.width // 2, scene.height // 2
+            scene.mouse._lock_anchor = Vec2(float(ax), float(ay))
+            scene.mouse._pending_warp = scene.mouse._lock_anchor
+            scene.mouse._discard_next_motion = True
+
+    return last_fs
+
+
 def _run_pygame(scene, on_update_fn) -> None:
     import pygame
     pygame.init()
@@ -522,6 +712,7 @@ def _run_pygame(scene, on_update_fn) -> None:
     screen = pygame.display.set_mode((scene.width, scene.height), _pygame_display_flags(scene, False))
     pygame.display.set_caption(f"{scene.title} [space3d: pygame]")
     _apply_pygame_icon_after_window(scene)
+    _ensure_pygame_window_visible()
     clock = pygame.time.Clock()
     scene.running = True
     frame = 0
@@ -543,13 +734,13 @@ def _run_pygame(scene, on_update_fn) -> None:
         if scene.title != last_title:
             pygame.display.set_caption(f"{scene.title} [space3d: pygame]")
             last_title = scene.title
-        if scene.fullscreen != last_fs:
-            screen = pygame.display.set_mode((scene.width, scene.height), _pygame_display_flags(scene, False))
-            last_fs = scene.fullscreen
+        last_fs = _apply_live_window_state(scene, last_fs, False)
+        screen = pygame.display.get_surface() or screen
 
         step_scene_physics(scene, dt)
         if on_update_fn is not None:
             on_update_fn(dt)
+        _sync_pygame_mouse_and_cursor(scene)
         if getattr(scene, "_icon_dirty", False):
             _apply_pygame_icon_after_window(scene)
 
@@ -564,19 +755,34 @@ def _run_pygame(scene, on_update_fn) -> None:
         else:
             screen.fill((scene.bg_color.r255, scene.bg_color.g255, scene.bg_color.b255))
 
-        for tri in project_scene_triangles(scene, scene.width, scene.height):
-            pts, (r, g, b), a = tri["pts"], tri["rgb"], tri["alpha"]
-            if tri["wireframe"]: pygame.draw.polygon(screen, (r, g, b), pts, 1)
-            elif a >= 0.99: pygame.draw.polygon(screen, (r, g, b), pts)
-            else:
-                xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-                mx, my = int(min(xs)), int(min(ys))
-                surf = pygame.Surface((max(1, int(max(xs)) - mx + 1), max(1, int(max(ys)) - my + 1)), pygame.SRCALPHA)
-                pygame.draw.polygon(surf, (r, g, b, int(a * 255)), [(p[0] - mx, p[1] - my) for p in pts])
-                screen.blit(surf, (mx, my))
+        # Interleave 3D triangles and world-space 2D particles by depth `z` (painter's algorithm)
+        draw_items: list[tuple[float, int, object]] = [
+            (tri["z"], 0, tri) for tri in project_scene_triangles(scene, scene.width, scene.height)
+        ]
+        for em in scene.emitters:
+            if isinstance(em, ParticleEmitter2D) and em.render and not em.is_ui_mode:
+                for it in em.iter_render_items():
+                    draw_items.append((it[6], 1, (em, it)))
+        draw_items.sort(key=lambda item: item[0], reverse=True)
 
-        # 2D GUI + 2D/UI Particles on top!
-        render_gui_to_pygame_surface(scene, screen, ui_particles_fn=lambda s: render_2d_particles_pygame(scene, s))
+        for _z, kind, payload in draw_items:
+            if kind == 0:
+                tri = payload
+                pts, (r, g, b), a = tri["pts"], tri["rgb"], tri["alpha"]
+                if tri["wireframe"]: pygame.draw.polygon(screen, (r, g, b), pts, 1)
+                elif a >= 0.99: pygame.draw.polygon(screen, (r, g, b), pts)
+                else:
+                    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+                    mx, my = int(min(xs)), int(min(ys))
+                    surf = pygame.Surface((max(1, int(max(xs)) - mx + 1), max(1, int(max(ys)) - my + 1)), pygame.SRCALPHA)
+                    pygame.draw.polygon(surf, (r, g, b, int(a * 255)), [(p[0] - mx, p[1] - my) for p in pts])
+                    screen.blit(surf, (mx, my))
+            else:
+                em, (sx, sy, sz, col, alpha, rot_deg, _d) = payload
+                draw_single_2d_particle_pygame(screen, em, sx, sy, sz, col, alpha, rot_deg)
+
+        # 2D GUI + UI-attached Particles on top!
+        render_gui_to_pygame_surface(scene, screen, world_particles_fn=None, ui_particles_fn=lambda s: render_ui_particles_pygame(scene, s))
 
         pygame.display.flip()
         frame += 1
@@ -590,10 +796,12 @@ def _run_opengl(scene, on_update_fn) -> None:
     pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MAJOR_VERSION, 3)
     pygame.display.gl_set_attribute(pygame.GL_CONTEXT_MINOR_VERSION, 3)
     pygame.display.gl_set_attribute(pygame.GL_CONTEXT_PROFILE_MASK, pygame.GL_CONTEXT_PROFILE_CORE)
+    pygame.display.gl_set_attribute(pygame.GL_DEPTH_SIZE, 24)
     _apply_pygame_icon_before_window(scene)
     pygame.display.set_mode((scene.width, scene.height), _pygame_display_flags(scene, True))
     pygame.display.set_caption(f"{scene.title} [space3d: OpenGL]")
     _apply_pygame_icon_after_window(scene)
+    _ensure_pygame_window_visible()
     ctx = moderngl.create_context()
     ctx.enable(moderngl.DEPTH_TEST | moderngl.BLEND)
     ctx.blend_func = (moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA)
@@ -669,9 +877,143 @@ def _run_opengl(scene, on_update_fn) -> None:
         vertex_shader="#version 330\nin vec2 in_pos; out vec2 v_uv; void main(){ v_uv=vec2(in_pos.x*0.5+0.5, 1.0-(in_pos.y*0.5+0.5)); gl_Position=vec4(in_pos,0.0,1.0); }",
         fragment_shader="#version 330\nin vec2 v_uv; uniform sampler2D u_ui_tex; out vec4 f_color; void main(){ f_color=texture(u_ui_tex, v_uv); }",
     )
+    billboard_prog = ctx.program(
+        vertex_shader="""#version 330
+            in vec2 in_corner;
+            uniform mat4 u_vp;
+            uniform vec3 u_center;
+            uniform vec3 u_cam_right;
+            uniform vec3 u_cam_up;
+            uniform float u_size;
+            uniform float u_rot;
+            out vec2 v_uv;
+            out vec3 v_world_pos;
+            void main() {
+                float c = cos(u_rot);
+                float s = sin(u_rot);
+                vec2 rc = vec2(in_corner.x * c - in_corner.y * s,
+                               in_corner.x * s + in_corner.y * c);
+                vec3 wp = u_center + (u_cam_right * rc.x + u_cam_up * rc.y) * u_size;
+                v_world_pos = wp;
+                v_uv = vec2(in_corner.x + 0.5, 0.5 - in_corner.y);
+                gl_Position = u_vp * vec4(wp, 1.0);
+            }""",
+        fragment_shader="""#version 330
+            in vec2 v_uv;
+            in vec3 v_world_pos;
+            uniform vec3 u_color;
+            uniform float u_alpha;
+            uniform int u_has_tex;
+            uniform int u_shape;
+            uniform sampler2D u_tex;
+            uniform int u_fog_on;
+            uniform vec3 u_fog_col;
+            uniform vec2 u_fog_se;
+            uniform vec3 u_cam_pos;
+            out vec4 f_color;
+            void main() {
+                vec4 col;
+                if (u_has_tex == 1) {
+                    vec4 ts = texture(u_tex, v_uv);
+                    col = vec4(u_color * ts.rgb, u_alpha * ts.a);
+                } else if (u_shape == 0) {
+                    float d = length(v_uv - vec2(0.5)) * 2.0;
+                    if (d > 1.0) discard;
+                    float edge = smoothstep(1.0, 0.80, d);
+                    col = vec4(u_color, u_alpha * edge);
+                } else {
+                    col = vec4(u_color, u_alpha);
+                }
+                if (col.a < 0.01) discard;
+                if (u_fog_on == 1) {
+                    float dcam = length(u_cam_pos - v_world_pos);
+                    float ff = clamp((dcam - u_fog_se.x) / max(0.01, u_fog_se.y - u_fog_se.x), 0.0, 1.0);
+                    col.rgb = mix(col.rgb, u_fog_col, ff);
+                }
+                f_color = col;
+            }""",
+    )
+    gui_prog = ctx.program(
+        vertex_shader="""#version 330
+            in vec2 in_pos;
+            uniform vec2 u_screen;
+            uniform vec4 u_rect;
+            out vec2 v_uv;
+            void main() {
+                vec2 px = u_rect.xy + in_pos * u_rect.zw;
+                vec2 ndc = vec2((px.x / u_screen.x) * 2.0 - 1.0,
+                                1.0 - (px.y / u_screen.y) * 2.0);
+                v_uv = in_pos;
+                gl_Position = vec4(ndc, 0.0, 1.0);
+            }""",
+        fragment_shader="""#version 330
+            in vec2 v_uv;
+            uniform vec2 u_size;
+            uniform float u_radius;
+            uniform float u_stroke;
+            uniform float u_blur;
+            uniform int u_mode; // 0=solid, 1=gradient, 2=stroke, 3=shadow, 4=texture
+            uniform vec4 u_color_a;
+            uniform vec4 u_color_b;
+            uniform float u_grad_rot;
+            uniform sampler2D u_tex;
+            out vec4 f_color;
+
+            float sd_round_box(vec2 p, vec2 b, float r) {
+                vec2 q = abs(p) - b + vec2(r);
+                return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+            }
+
+            void main() {
+                vec2 p = (v_uv - vec2(0.5)) * u_size;
+                if (u_mode == 3) {
+                    vec2 inner_half = max(vec2(1.0), (u_size - vec2(u_blur * 2.0)) * 0.5);
+                    float r = min(u_radius, min(inner_half.x, inner_half.y));
+                    float d = sd_round_box(p, inner_half, r);
+                    float a = 1.0 - smoothstep(-1.0, max(1.0, u_blur), d);
+                    if (a < 0.004) discard;
+                    f_color = vec4(u_color_a.rgb, u_color_a.a * a);
+                    return;
+                }
+
+                vec2 half_sz = max(vec2(0.5), u_size * 0.5);
+                float r = min(u_radius, min(half_sz.x, half_sz.y));
+                float d = sd_round_box(p, half_sz, r);
+
+                if (u_mode == 2) {
+                    float outer_a = 1.0 - smoothstep(-0.5, 0.5, d);
+                    float inner_a = smoothstep(-u_stroke - 0.5, -u_stroke + 0.5, d);
+                    float a = outer_a * inner_a;
+                    if (a < 0.004) discard;
+                    f_color = vec4(u_color_a.rgb, u_color_a.a * a);
+                    return;
+                }
+
+                float mask = (r > 0.25) ? (1.0 - smoothstep(-0.5, 0.5, d)) : 1.0;
+                if (mask < 0.004) discard;
+
+                if (u_mode == 4) {
+                    vec4 ts = texture(u_tex, v_uv);
+                    f_color = vec4(ts.rgb * u_color_a.rgb, ts.a * u_color_a.a * mask);
+                    return;
+                }
+
+                vec4 col = u_color_a;
+                if (u_mode == 1) {
+                    vec2 dir = vec2(cos(u_grad_rot), sin(u_grad_rot));
+                    float t = clamp(dot(v_uv - vec2(0.5), dir) + 0.5, 0.0, 1.0);
+                    col = mix(u_color_a, u_color_b, t);
+                }
+                f_color = vec4(col.rgb, col.a * mask);
+            }""",
+    )
     quad_vbo = ctx.buffer(np.array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1], dtype="f4").tobytes())
+    gui_vbo = ctx.buffer(np.array([0,0, 1,0, 0,1, 0,1, 1,0, 1,1], dtype="f4").tobytes())
+    bb_vbo = ctx.buffer(np.array([-0.5,-0.5, 0.5,-0.5, -0.5,0.5, -0.5,0.5, 0.5,-0.5, 0.5,0.5], dtype="f4").tobytes())
     sky_vao = ctx.simple_vertex_array(sky_prog, quad_vbo, "in_pos")
     ui_vao = ctx.simple_vertex_array(ui_prog, quad_vbo, "in_pos")
+    gui_vao = ctx.simple_vertex_array(gui_prog, gui_vbo, "in_pos")
+    bb_vao = ctx.simple_vertex_array(billboard_prog, bb_vbo, "in_corner")
 
     tex_cache: dict[int, tuple[object, int]] = {}
     def get_gl_tex(tex):
@@ -680,23 +1022,215 @@ def _run_opengl(scene, on_update_fn) -> None:
         if entry is None:
             gt = ctx.texture((tex.width, tex.height), 4, tex.pixels)
             gt.build_mipmaps()
+            try:
+                gt.anisotropy = 4.0
+            except Exception:
+                pass
             tex_cache[id(tex)] = (gt, ver)
             return gt
         gt, old_ver = entry
         if ver != old_ver:
             gt.write(tex.pixels)
+            gt.build_mipmaps()
             tex_cache[id(tex)] = (gt, ver)
         return gt
 
-    overlay_surf = pygame.Surface((scene.width, scene.height), pygame.SRCALPHA)
-    overlay_tex = ctx.texture((scene.width, scene.height), 4)
+    mesh_vao_cache: dict[tuple[int, bool], tuple[object, object]] = {}
+
+    def get_static_vao(mesh, use_vn: bool):
+        key = (id(mesh), use_vn)
+        cached = mesh_vao_cache.get(key)
+        if cached is not None:
+            return cached[1]
+        verts = mesh.vertices
+        has_fuv = len(mesh.face_uvs) == len(mesh.faces) and len(mesh.uvs) > 0
+        vdata = []
+        for fi, (i0, i1, i2) in enumerate(mesh.faces):
+            fn = (verts[i1] - verts[i0]).cross(verts[i2] - verts[i0]).normalize()
+            uids = mesh.face_uvs[fi] if has_fuv else (0, 0, 0)
+            for k, vi in enumerate((i0, i1, i2)):
+                vv, nn = verts[vi], (mesh.vertex_normals[vi] if use_vn else fn)
+                uv = mesh.uvs[uids[k]] if has_fuv else None
+                vdata.extend((vv.x, vv.y, vv.z, nn.x, nn.y, nn.z, uv.x if uv else 0.0, uv.y if uv else 0.0))
+        vbo = ctx.buffer(np.array(vdata, dtype="f4").tobytes())
+        vao = ctx.simple_vertex_array(prog, vbo, "in_pos", "in_norm", "in_uv")
+        mesh_vao_cache[key] = (vbo, vao)
+        return vao
+
+    # Lazy full-screen overlay: ONLY allocated if UI-space particles exist (zero 14MB/frame CPU->GPU stall at 2K/4K!)
+    overlay_surf = None
+    overlay_tex = None
     overlay_size = (scene.width, scene.height)
+
+    # Small GPU texture cache for rendered GUI text strings (typically ~15 KB uploaded ONCE on text change!)
+    text_gl_cache: dict[tuple[str, int, bool, int, int, int], tuple[object, int, int]] = {}
+
+    def get_text_gl_tex(text: str, sz: int, bold: bool, rgb: tuple[int, int, int]):
+        key = (text, sz, bold, rgb[0], rgb[1], rgb[2])
+        entry = text_gl_cache.get(key)
+        if entry is not None:
+            return entry
+        if len(text_gl_cache) >= 256:
+            # Evict oldest quarter cleanly from VRAM
+            for k_ev in list(text_gl_cache.keys())[:64]:
+                old_t = text_gl_cache.pop(k_ev)[0]
+                try:
+                    old_t.release()
+                except Exception:
+                    pass
+        ts = _get_cached_text(text, sz, bold, rgb)
+        tw, th = ts.get_size()
+        raw = pygame.image.tobytes(ts, "RGBA")
+        gt = ctx.texture((tw, th), 4, raw)
+        gt.filter = (moderngl.LINEAR, moderngl.LINEAR)
+        entry = (gt, tw, th)
+        text_gl_cache[key] = entry
+        return entry
+
+    def draw_gui_gpu():
+        elems = scene.gui.all_visible_elements()
+        if not elems:
+            return
+        from olitin.values import Color
+        sw, sh = float(scene.width), float(scene.height)
+        gui_prog["u_screen"].value = (sw, sh)
+
+        for el in elems:
+            if el.kind == "BillboardGui":
+                continue
+            x, y, w, h = el.abs_rect
+            if w <= 0.5 or h <= 0.5:
+                continue
+
+            corner = el.get_modifier(UICorner)
+            rad = float(min(w * 0.5, h * 0.5, corner.radius)) if corner else 0.0
+            shadow = el.get_modifier(UIShadow)
+            stroke = el.get_modifier(UIStroke)
+            grad = el.get_modifier(UIGradient)
+            alpha = max(0.0, min(1.0, 1.0 - el.transparency))
+
+            # 1. UIShadow (soft GPU SDF drop shadow)
+            if shadow is not None and alpha > 0.01:
+                sa = max(0.0, min(1.0, (1.0 - shadow.transparency) * alpha))
+                if sa > 0.01:
+                    bl = max(1.0, float(shadow.blur))
+                    sx, sy = x + shadow.offset.x - bl, y + shadow.offset.y - bl
+                    sw_s, sh_s = w + bl * 2.0, h + bl * 2.0
+                    gui_prog["u_mode"].value = 3
+                    gui_prog["u_rect"].value = (sx, sy, sw_s, sh_s)
+                    gui_prog["u_size"].value = (sw_s, sh_s)
+                    gui_prog["u_radius"].value = rad
+                    gui_prog["u_blur"].value = bl
+                    gui_prog["u_color_a"].value = (shadow.color.r, shadow.color.g, shadow.color.b, sa)
+                    gui_vao.render()
+
+            # 2. Background fill (solid / hover / pressed / UIGradient)
+            bg_c = el.color
+            if el.kind in ("TextButton", "ImageButton"):
+                if el._pressed and el.pressed_color is not None:
+                    bg_c = el.pressed_color
+                elif el._hovered and el.hover_color is not None:
+                    bg_c = el.hover_color
+                elif el._hovered:
+                    bg_c = Color.from_rgb(min(255, bg_c.r255 + 22), min(255, bg_c.g255 + 22), min(255, bg_c.b255 + 22))
+            elif el.kind == "ProgressBar":
+                bg_c = el.bg_color
+
+            if alpha > 0.004:
+                gui_prog["u_rect"].value = (x, y, w, h)
+                gui_prog["u_size"].value = (w, h)
+                gui_prog["u_radius"].value = rad
+                if grad is not None:
+                    gui_prog["u_mode"].value = 1
+                    gui_prog["u_color_a"].value = (grad.color_a.r, grad.color_a.g, grad.color_a.b, alpha)
+                    gui_prog["u_color_b"].value = (grad.color_b.r, grad.color_b.g, grad.color_b.b, alpha)
+                    gui_prog["u_grad_rot"].value = math.radians(grad.rotation)
+                else:
+                    gui_prog["u_mode"].value = 0
+                    gui_prog["u_color_a"].value = (bg_c.r, bg_c.g, bg_c.b, alpha)
+                gui_vao.render()
+
+            # 3. ProgressBar fill
+            if el.kind == "ProgressBar":
+                ratio = max(0.0, min(1.0, el.value / el.max_value))
+                fw = w * ratio
+                if fw >= 1.0:
+                    gui_prog["u_mode"].value = 0
+                    gui_prog["u_rect"].value = (x, y, fw, h)
+                    gui_prog["u_size"].value = (fw, h)
+                    gui_prog["u_radius"].value = min(rad, fw * 0.5)
+                    gui_prog["u_color_a"].value = (el.fill_color.r, el.fill_color.g, el.fill_color.b, max(0.02, alpha))
+                    gui_vao.render()
+
+            # 4. ImageLabel / ImageButton texture (including AnimatedTexture!)
+            if el.kind in ("ImageLabel", "ImageButton") and el.image is not None and alpha > 0.004:
+                get_gl_tex(el.image).use(0)
+                gui_prog["u_mode"].value = 4
+                gui_prog["u_tex"].value = 0
+                gui_prog["u_rect"].value = (x, y, w, h)
+                gui_prog["u_size"].value = (w, h)
+                gui_prog["u_radius"].value = rad
+                gui_prog["u_color_a"].value = (1.0, 1.0, 1.0, alpha)
+                gui_vao.render()
+
+            # 5. Text (TextLabel, TextButton, TextBox, ProgressBar with showText)
+            display_txt = el.text
+            txt_col = el.text_color
+            if el.kind == "TextBox":
+                if el.text:
+                    display_txt = el.text + ("|" if el.focused else "")
+                else:
+                    display_txt = "|" if el.focused else el.placeholder
+                    if not el.focused:
+                        txt_col = Color.from_rgb(148, 163, 184)
+            elif el.kind == "ProgressBar" and el.show_text:
+                display_txt = f"{int(round(el.value))}/{int(round(el.max_value))}"
+
+            if display_txt:
+                gt, tw, th = get_text_gl_tex(display_txt, el.font_size, el.bold, (txt_col.r255, txt_col.g255, txt_col.b255))
+                ty = y + (h - th) * 0.5
+                al = el.align.lower()
+                if al == "left":
+                    tx = x + 10.0
+                elif al == "right":
+                    tx = x + w - tw - 10.0
+                else:
+                    tx = x + (w - tw) * 0.5
+                gt.use(0)
+                gui_prog["u_mode"].value = 4
+                gui_prog["u_tex"].value = 0
+                gui_prog["u_rect"].value = (tx, ty, float(tw), float(th))
+                gui_prog["u_size"].value = (float(tw), float(th))
+                gui_prog["u_radius"].value = 0.0
+                gui_prog["u_color_a"].value = (1.0, 1.0, 1.0, 1.0)
+                gui_vao.render()
+
+            # 6. UIStroke (anti-aliased GPU rounded border)
+            if stroke is not None and stroke.thickness > 0.0:
+                sta = max(0.0, min(1.0, 1.0 - stroke.transparency))
+                if sta > 0.004:
+                    gui_prog["u_mode"].value = 2
+                    gui_prog["u_rect"].value = (x, y, w, h)
+                    gui_prog["u_size"].value = (w, h)
+                    gui_prog["u_radius"].value = rad
+                    gui_prog["u_stroke"].value = float(stroke.thickness)
+                    gui_prog["u_color_a"].value = (stroke.color.r, stroke.color.g, stroke.color.b, sta)
+                    gui_vao.render()
+            elif el.kind == "TextBox" and el.focused:
+                gui_prog["u_mode"].value = 2
+                gui_prog["u_rect"].value = (x, y, w, h)
+                gui_prog["u_size"].value = (w, h)
+                gui_prog["u_radius"].value = rad
+                gui_prog["u_stroke"].value = 2.0
+                gui_prog["u_color_a"].value = (6.0 / 255.0, 182.0 / 255.0, 212.0 / 255.0, 1.0)
+                gui_vao.render()
 
     mat_index = {"None": 0, "Smooth": 1, "Neon": 2, "Shiny": 3, "Straight": 4, "Glass": 5, "Metal": 6}
     clock = pygame.time.Clock()
     scene.running = True
     frame = 0
     last_title = scene.title
+    last_fs = scene.fullscreen
 
     while scene.running:
         dt = min(0.05, clock.tick(int(scene.target_fps)) / 1000.0)
@@ -709,16 +1243,22 @@ def _run_opengl(scene, on_update_fn) -> None:
             pygame.display.set_caption(f"{scene.title} [space3d: OpenGL]")
             last_title = scene.title
 
+        last_fs = _apply_live_window_state(scene, last_fs, True)
+
         if (scene.width, scene.height) != overlay_size:
+            ctx.screen.viewport = (0, 0, scene.width, scene.height)
             ctx.viewport = (0, 0, scene.width, scene.height)
-            overlay_surf = pygame.Surface((scene.width, scene.height), pygame.SRCALPHA)
-            overlay_tex.release()
-            overlay_tex = ctx.texture((scene.width, scene.height), 4)
+            if overlay_tex is not None:
+                overlay_tex.release()
+                overlay_tex = None
+            overlay_surf = None
             overlay_size = (scene.width, scene.height)
+            scene.gui.update_layout()
 
         step_scene_physics(scene, dt)
         if on_update_fn is not None:
             on_update_fn(dt)
+        _sync_pygame_mouse_and_cursor(scene)
         if getattr(scene, "_icon_dirty", False):
             _apply_pygame_icon_after_window(scene)
 
@@ -762,10 +1302,10 @@ def _run_opengl(scene, on_update_fn) -> None:
         prog["u_fog_col"].value = (scene.fog_color.r, scene.fog_color.g, scene.fog_color.b)
         prog["u_fog_se"].value = (float(scene.fog_start), float(scene.fog_end))
 
-        draw_list = sorted(all_objs, key=lambda o: (o.transparency > 0.01, -o.position.distance(cp)))
-        for obj in draw_list:
-            mesh, verts = obj.mesh, obj.current_local_vertices()
-            if not verts or not mesh.faces: continue
+        def _draw_gl_obj(obj):
+            mesh = obj.mesh
+            if not mesh.vertices or not mesh.faces:
+                return
             rm = euler_to_matrix(obj.rotation); model = np.eye(4, dtype="f4"); sc = obj.scale
             for r in range(3):
                 model[r,0], model[r,1], model[r,2] = rm[r][0]*sc.x, rm[r][1]*sc.y, rm[r][2]*sc.z
@@ -779,32 +1319,103 @@ def _run_opengl(scene, on_update_fn) -> None:
             prog["u_uv_offset"].value = (obj.texture_offset.x, obj.texture_offset.y)
             if obj.texture is not None: get_gl_tex(obj.texture).use(0); prog["u_has_tex"].value = 1; prog["u_tex"].value = 0
             else: prog["u_has_tex"].value = 0
-            vdata = []
-            use_vn = obj.material in ("Smooth", "Glass", "Metal") and len(mesh.vertex_normals) == len(verts)
-            has_fuv = len(mesh.face_uvs) == len(mesh.faces) and len(mesh.uvs) > 0
-            for fi, (i0, i1, i2) in enumerate(mesh.faces):
-                fn = (verts[i1] - verts[i0]).cross(verts[i2] - verts[i0]).normalize()
-                uids = mesh.face_uvs[fi] if has_fuv else (0, 0, 0)
-                for k, vi in enumerate((i0, i1, i2)):
-                    vv, nn = verts[vi], (mesh.vertex_normals[vi] if use_vn else fn)
-                    uv = mesh.uvs[uids[k]] if has_fuv else None
-                    vdata.extend((vv.x, vv.y, vv.z, nn.x, nn.y, nn.z, uv.x if uv else 0.0, uv.y if uv else 0.0))
-            vbo = ctx.buffer(np.array(vdata, dtype="f4").tobytes())
-            vao = ctx.simple_vertex_array(prog, vbo, "in_pos", "in_norm", "in_uv")
-            ctx.wireframe = bool(scene.wireframe); vao.render(); vao.release(); vbo.release()
 
-        # 3. 2D GUI + 2D/UI Particles Overlay Pass (always on top, alpha-blended)
-        if scene.gui.roots or scene.emitters:
+            if obj._deformed_verts is None:
+                use_vn = obj.material in ("Smooth", "Glass", "Metal") and len(mesh.vertex_normals) == len(mesh.vertices)
+                get_static_vao(mesh, use_vn).render()
+            else:
+                verts = obj._deformed_verts
+                vdata = []
+                use_vn = obj.material in ("Smooth", "Glass", "Metal") and len(mesh.vertex_normals) == len(verts)
+                has_fuv = len(mesh.face_uvs) == len(mesh.faces) and len(mesh.uvs) > 0
+                for fi, (i0, i1, i2) in enumerate(mesh.faces):
+                    fn = (verts[i1] - verts[i0]).cross(verts[i2] - verts[i0]).normalize()
+                    uids = mesh.face_uvs[fi] if has_fuv else (0, 0, 0)
+                    for k, vi in enumerate((i0, i1, i2)):
+                        vv, nn = verts[vi], (mesh.vertex_normals[vi] if use_vn else fn)
+                        uv = mesh.uvs[uids[k]] if has_fuv else None
+                        vdata.extend((vv.x, vv.y, vv.z, nn.x, nn.y, nn.z, uv.x if uv else 0.0, uv.y if uv else 0.0))
+                vbo = ctx.buffer(np.array(vdata, dtype="f4").tobytes())
+                vao = ctx.simple_vertex_array(prog, vbo, "in_pos", "in_norm", "in_uv")
+                vao.render(); vao.release(); vbo.release()
+
+        opaque_objs = [o for o in all_objs if o.transparency <= 0.01]
+        trans_items: list[tuple[float, int, object]] = [
+            (o.position.distance(cp), 0, o) for o in all_objs if o.transparency > 0.01
+        ]
+        has_world_bb = False
+        for em in scene.emitters:
+            if isinstance(em, ParticleEmitter2D) and em.render and not em.is_ui_mode:
+                for wp, sz, col, alpha, rot_deg in em.iter_world_3d_items():
+                    dist_p = wp.distance(cp)
+                    if dist_p <= cam.far:
+                        trans_items.append((dist_p, 1, (em, wp, sz, col, alpha, rot_deg)))
+                        has_world_bb = True
+
+        # 2a. Opaque 3D pass (writes hardware depth buffer)
+        ctx.wireframe = bool(scene.wireframe)
+        ctx.depth_mask = True
+        for obj in opaque_objs:
+            _draw_gl_obj(obj)
+
+        # 2b. Transparent 3D objects + depth-tested 3D billboard particles sorted back-to-front
+        if trans_items:
+            trans_items.sort(key=lambda item: item[0], reverse=True)
+            ctx.depth_mask = False
+            if has_world_bb:
+                cam_r = (cm[0][0], cm[1][0], cm[2][0])
+                cam_u = (cm[0][1], cm[1][1], cm[2][1])
+                billboard_prog["u_vp"].write(vp.T.tobytes())
+                billboard_prog["u_cam_right"].value = cam_r
+                billboard_prog["u_cam_up"].value = cam_u
+                billboard_prog["u_fog_on"].value = 1 if scene.fog_enabled else 0
+                billboard_prog["u_fog_col"].value = (scene.fog_color.r, scene.fog_color.g, scene.fog_color.b)
+                billboard_prog["u_fog_se"].value = (float(scene.fog_start), float(scene.fog_end))
+                billboard_prog["u_cam_pos"].value = (cp.x, cp.y, cp.z)
+
+            for _dist, kind, payload in trans_items:
+                if kind == 0:
+                    ctx.wireframe = bool(scene.wireframe)
+                    _draw_gl_obj(payload)
+                else:
+                    ctx.wireframe = False
+                    em, wp, sz, col, alpha, rot_deg = payload
+                    billboard_prog["u_center"].value = (wp.x, wp.y, wp.z)
+                    billboard_prog["u_size"].value = max(0.05, float(sz) * 0.022)
+                    billboard_prog["u_rot"].value = math.radians(-rot_deg)
+                    billboard_prog["u_color"].value = (col.r, col.g, col.b)
+                    billboard_prog["u_alpha"].value = float(alpha)
+                    if em.texture is not None:
+                        get_gl_tex(em.texture).use(0)
+                        billboard_prog["u_has_tex"].value = 1
+                        billboard_prog["u_tex"].value = 0
+                    else:
+                        billboard_prog["u_has_tex"].value = 0
+                        billboard_prog["u_shape"].value = 1 if em.shape == "square" else 0
+                    bb_vao.render()
+            ctx.depth_mask = True
+
+        # 3. 100% GPU-Native 2D GUI Pass (zero full-screen CPU->GPU upload -> locked 60+ FPS at 2K & 4K!)
+        has_ui_emitters = any(em.render and em.is_ui_mode and em.particle_count > 0 for em in scene.emitters)
+        if scene.gui.roots or has_ui_emitters:
             ctx.wireframe = False
-            overlay_surf.fill((0, 0, 0, 0))
-            render_gui_to_pygame_surface(scene, overlay_surf, ui_particles_fn=lambda s: render_2d_particles_pygame(scene, s))
-            raw_ui = pygame.image.tobytes(overlay_surf, "RGBA")
-            overlay_tex.write(raw_ui)
-            ctx.depth_mask = False; ctx.disable(moderngl.DEPTH_TEST)
-            overlay_tex.use(0)
-            ui_prog["u_ui_tex"].value = 0
-            ui_vao.render()
-            ctx.enable(moderngl.DEPTH_TEST); ctx.depth_mask = True
+            ctx.depth_mask = False
+            ctx.disable(moderngl.DEPTH_TEST)
+            if scene.gui.roots:
+                draw_gui_gpu()
+            if has_ui_emitters:
+                if overlay_surf is None or overlay_tex is None:
+                    overlay_surf = pygame.Surface((scene.width, scene.height), pygame.SRCALPHA)
+                    overlay_tex = ctx.texture((scene.width, scene.height), 4)
+                    overlay_tex.filter = (moderngl.LINEAR, moderngl.LINEAR)
+                overlay_surf.fill((0, 0, 0, 0))
+                render_ui_particles_pygame(scene, overlay_surf)
+                overlay_tex.write(pygame.image.tobytes(overlay_surf, "RGBA"))
+                overlay_tex.use(0)
+                ui_prog["u_ui_tex"].value = 0
+                ui_vao.render()
+            ctx.enable(moderngl.DEPTH_TEST)
+            ctx.depth_mask = True
 
         pygame.display.flip()
         frame += 1

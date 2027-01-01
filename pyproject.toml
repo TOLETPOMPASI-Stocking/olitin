@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "olitin"
-version = "0.5.5"
+version = "0.5.61"
 description = "Olitin programming language: Lua/Python hybrid with OOP tags, glide animations, space3d 3D engine, and pyimport."
 readme = "README.md"
 license = { text = "MIT" }

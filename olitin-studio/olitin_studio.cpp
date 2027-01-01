@@ -236,6 +236,15 @@ struct IdeState {
   GtkWidget* nf_ok_btn = nullptr;
   bool showing_problems = false;
 
+  // Persisted window geometry & splitter layout
+  int win_width = 1240;
+  int win_height = 760;
+  bool win_maximized = false;
+  int sidebar_paned_pos = 245;
+  int console_paned_pos = 490;
+  int saved_cursor_line = 1;
+  int saved_cursor_col = 1;
+
   // Debounced live diagnostics timer
   guint diag_timer_id = 0;
 
@@ -687,6 +696,28 @@ static std::string studio_config_file(const char* filename) {
   return out;
 }
 
+static void capture_live_window_state(IdeState* state) {
+  if (!state || !state->window) return;
+  bool is_max = gtk_window_is_maximized(GTK_WINDOW(state->window)) != FALSE;
+  state->win_maximized = is_max;
+  if (!is_max) {
+    int w = gtk_widget_get_width(state->window);
+    int h = gtk_widget_get_height(state->window);
+    if (w >= 640 && h >= 420) {
+      state->win_width = w;
+      state->win_height = h;
+    }
+  }
+  if (state->main_paned && state->sidebar_visible) {
+    int p = gtk_paned_get_position(GTK_PANED(state->main_paned));
+    if (p >= 160 && p <= 900) state->sidebar_paned_pos = p;
+  }
+  if (state->center_paned && state->console_visible) {
+    int p = gtk_paned_get_position(GTK_PANED(state->center_paned));
+    if (p >= 160 && p <= 2000) state->console_paned_pos = p;
+  }
+}
+
 static void save_settings_to_disk(const IdeState* state) {
   if (!state) return;
   GKeyFile* kf = g_key_file_new();
@@ -704,6 +735,24 @@ static void save_settings_to_disk(const IdeState* state) {
                          state->sidebar_visible ? TRUE : FALSE);
   g_key_file_set_boolean(kf, "Settings", "console_visible",
                          state->console_visible ? TRUE : FALSE);
+  g_key_file_set_boolean(kf, "Settings", "zen_mode",
+                         state->zen_mode ? TRUE : FALSE);
+  g_key_file_set_boolean(kf, "Settings", "prev_sidebar_before_zen",
+                         state->prev_sidebar_before_zen ? TRUE : FALSE);
+  g_key_file_set_boolean(kf, "Settings", "prev_console_before_zen",
+                         state->prev_console_before_zen ? TRUE : FALSE);
+  g_key_file_set_boolean(kf, "Settings", "show_all_files",
+                         state->show_all_files ? TRUE : FALSE);
+  g_key_file_set_boolean(kf, "Settings", "showing_problems",
+                         state->showing_problems ? TRUE : FALSE);
+  g_key_file_set_integer(kf, "Window", "width", state->win_width);
+  g_key_file_set_integer(kf, "Window", "height", state->win_height);
+  g_key_file_set_boolean(kf, "Window", "maximized",
+                         state->win_maximized ? TRUE : FALSE);
+  g_key_file_set_integer(kf, "Window", "sidebar_paned_pos",
+                         state->sidebar_paned_pos);
+  g_key_file_set_integer(kf, "Window", "console_paned_pos",
+                         state->console_paned_pos);
   std::string path = studio_config_file("settings.ini");
   g_key_file_save_to_file(kf, path.c_str(), nullptr);
   g_key_file_free(kf);
@@ -723,33 +772,40 @@ static void load_settings_from_disk(IdeState* state) {
       g_free(lang);
     }
     GError* err = nullptr;
-    gboolean b = g_key_file_get_boolean(kf, "Settings", "live_diagnostics", &err);
-    if (!err) state->live_diagnostics = (b != FALSE);
-    g_clear_error(&err);
+    auto read_bool = [&](const char* grp, const char* key, bool& dst) {
+      gboolean b = g_key_file_get_boolean(kf, grp, key, &err);
+      if (!err) dst = (b != FALSE);
+      g_clear_error(&err);
+    };
+    auto read_int = [&](const char* grp, const char* key, int& dst, int lo, int hi) {
+      int v = g_key_file_get_integer(kf, grp, key, &err);
+      if (!err && v >= lo && v <= hi) dst = v;
+      g_clear_error(&err);
+    };
 
-    b = g_key_file_get_boolean(kf, "Settings", "restore_session", &err);
-    if (!err) state->restore_session = (b != FALSE);
-    g_clear_error(&err);
+    read_bool("Settings", "live_diagnostics", state->live_diagnostics);
+    read_bool("Settings", "restore_session", state->restore_session);
+    read_int("Settings", "font_pt", state->font_pt, 8, 28);
+    read_bool("Settings", "word_wrap", state->word_wrap);
+    read_bool("Settings", "minimap_visible", state->minimap_visible);
+    read_bool("Settings", "sidebar_visible", state->sidebar_visible);
+    read_bool("Settings", "console_visible", state->console_visible);
+    read_bool("Settings", "zen_mode", state->zen_mode);
+    read_bool("Settings", "prev_sidebar_before_zen", state->prev_sidebar_before_zen);
+    read_bool("Settings", "prev_console_before_zen", state->prev_console_before_zen);
+    read_bool("Settings", "show_all_files", state->show_all_files);
+    read_bool("Settings", "showing_problems", state->showing_problems);
 
-    int fp = g_key_file_get_integer(kf, "Settings", "font_pt", &err);
-    if (!err && fp >= 8 && fp <= 28) state->font_pt = fp;
-    g_clear_error(&err);
+    if (state->zen_mode) {
+      state->sidebar_visible = false;
+      state->console_visible = false;
+    }
 
-    b = g_key_file_get_boolean(kf, "Settings", "word_wrap", &err);
-    if (!err) state->word_wrap = (b != FALSE);
-    g_clear_error(&err);
-
-    b = g_key_file_get_boolean(kf, "Settings", "minimap_visible", &err);
-    if (!err) state->minimap_visible = (b != FALSE);
-    g_clear_error(&err);
-
-    b = g_key_file_get_boolean(kf, "Settings", "sidebar_visible", &err);
-    if (!err) state->sidebar_visible = (b != FALSE);
-    g_clear_error(&err);
-
-    b = g_key_file_get_boolean(kf, "Settings", "console_visible", &err);
-    if (!err) state->console_visible = (b != FALSE);
-    g_clear_error(&err);
+    read_int("Window", "width", state->win_width, 640, 7680);
+    read_int("Window", "height", state->win_height, 420, 4320);
+    read_bool("Window", "maximized", state->win_maximized);
+    read_int("Window", "sidebar_paned_pos", state->sidebar_paned_pos, 160, 900);
+    read_int("Window", "console_paned_pos", state->console_paned_pos, 160, 2000);
   }
   g_key_file_free(kf);
 }
@@ -761,10 +817,20 @@ static void save_session_to_disk(const IdeState* state) {
                         state->project_folder ? state->project_folder : "");
   std::vector<const char*> open_paths;
   std::string active_path;
+  int cur_line = 1, cur_col = 1;
   for (EditorTab* tab : state->tabs) {
     if (tab && tab->file_path && *tab->file_path) {
       open_paths.push_back(tab->file_path);
-      if (tab == state->active_tab) active_path = tab->file_path;
+      if (tab == state->active_tab) {
+        active_path = tab->file_path;
+        if (tab->buffer) {
+          GtkTextIter it;
+          gtk_text_buffer_get_iter_at_mark(tab->buffer, &it,
+                                           gtk_text_buffer_get_insert(tab->buffer));
+          cur_line = gtk_text_iter_get_line(&it) + 1;
+          cur_col = gtk_text_iter_get_line_offset(&it) + 1;
+        }
+      }
     }
   }
   if (!open_paths.empty()) {
@@ -772,6 +838,8 @@ static void save_session_to_disk(const IdeState* state) {
                                open_paths.size());
   }
   g_key_file_set_string(kf, "Session", "active_file", active_path.c_str());
+  g_key_file_set_integer(kf, "Session", "active_cursor_line", cur_line);
+  g_key_file_set_integer(kf, "Session", "active_cursor_col", cur_col);
 
   std::vector<const char*> exp_paths;
   for (const auto& d : state->expanded_dirs) {
@@ -2165,14 +2233,33 @@ static void request_close_tab(IdeState* state, EditorTab* tab) {
       [state, tab]() { close_tab(state, tab); });
 }
 
+static void close_all_tabs_clean(IdeState* state) {
+  if (!state || state->shutting_down) return;
+  state->switching_tab = true;
+  for (EditorTab* tab : state->tabs) {
+    if (tab->tab_box && gtk_widget_get_parent(tab->tab_box) == state->tab_strip) {
+      gtk_box_remove(GTK_BOX(state->tab_strip), tab->tab_box);
+    }
+    g_free(tab->file_path);
+    g_free(tab->display_name);
+    g_clear_object(&tab->buffer);
+    delete tab;
+  }
+  state->tabs.clear();
+  state->active_tab = nullptr;
+  state->untitled_counter = 1;
+  state->switching_tab = false;
+
+  char name[64];
+  g_snprintf(name, sizeof(name), "yeni_%d.oli", state->untitled_counter++);
+  EditorTab* fresh =
+      create_tab(state, nullptr, name, "print(\"Merhaba Olitin!\")\n", false);
+  switch_to_tab(state, fresh);
+}
+
 static void do_close_folder_now(IdeState* state) {
   if (!state) return;
-  while (state->tabs.size() > 1) {
-    close_tab(state, state->tabs.back());
-  }
-  if (!state->tabs.empty()) {
-    close_tab(state, state->tabs.front());
-  }
+  close_all_tabs_clean(state);
   g_free(state->project_folder);
   state->project_folder = nullptr;
   state->expanded_dirs.clear();
@@ -2182,6 +2269,71 @@ static void do_close_folder_now(IdeState* state) {
   update_breadcrumbs(state);
   save_session_to_disk(state);
   set_status(state, tr(state, "Klasör kapatıldı", "Folder closed"), "dot-idle");
+}
+
+static void do_open_folder_now(IdeState* state, const std::string& folder_path) {
+  if (!state || folder_path.empty()) return;
+  bool switching_workspace =
+      (state->project_folder == nullptr ||
+       !g_str_equal(state->project_folder, folder_path.c_str()));
+  if (switching_workspace) {
+    close_all_tabs_clean(state);
+    state->expanded_dirs.clear();
+    state->selected_explorer_path.clear();
+    state->selected_explorer_is_dir = false;
+  }
+  g_free(state->project_folder);
+  state->project_folder = g_strdup(folder_path.c_str());
+  char* base = g_path_get_basename(folder_path.c_str());
+  std::string msg = tr(state, "Proje • ", "Project • ");
+  msg += base ? base : folder_path;
+  set_status(state, msg.c_str(), "dot-idle");
+  g_free(base);
+  refresh_file_list(state);
+  update_breadcrumbs(state);
+  save_session_to_disk(state);
+}
+
+static void request_open_folder_path(IdeState* state, const std::string& folder_path) {
+  if (!state || folder_path.empty()) return;
+  if (state->project_folder && g_str_equal(state->project_folder, folder_path.c_str())) {
+    refresh_file_list(state);
+    return;
+  }
+  std::vector<EditorTab*> dirty_tabs;
+  for (EditorTab* t : state->tabs) {
+    if (t->dirty) dirty_tabs.push_back(t);
+  }
+  if (dirty_tabs.empty()) {
+    do_open_folder_now(state, folder_path);
+    return;
+  }
+  std::string msg = std::to_string(dirty_tabs.size()) +
+                    tr(state,
+                       " açık dosyada kaydedilmemiş değişiklik var.\nYeni klasörü açmadan önce tümü kaydedilsin mi?",
+                       " open file(s) have unsaved changes.\nSave all before switching folders?");
+  show_three_way_dialog(
+      state,
+      tr(state, "Klasör Değiştir — Kaydedilsin mi?", "Switch Folder — Save Changes?"),
+      msg.c_str(),
+      tr(state, "Tümünü Kaydet", "Save All"),
+      tr(state, "Kaydetme", "Don't Save"),
+      [state, folder_path]() {
+        bool all_saved = true;
+        for (EditorTab* t : state->tabs) {
+          if (!t->dirty) continue;
+          if (t->file_path) {
+            if (!save_tab(state, t, t->file_path)) all_saved = false;
+          } else {
+            switch_to_tab(state, t);
+            show_save_dialog(state, t, false, false);
+            all_saved = false;
+            break;
+          }
+        }
+        if (all_saved) do_open_folder_now(state, folder_path);
+      },
+      [state, folder_path]() { do_open_folder_now(state, folder_path); });
 }
 
 static void request_close_folder(IdeState* state) {
@@ -3111,17 +3263,9 @@ static void folder_async_done(GObject* source, GAsyncResult* result,
   if (file) {
     char* path = g_file_get_path(file);
     if (path) {
-      g_free(state->project_folder);
-      state->project_folder = g_strdup(path);
-      char* base = g_path_get_basename(path);
-      std::string msg = "Proje • ";
-      msg += base ? base : path;
-      set_status(state, msg.c_str(), "dot-idle");
-      g_free(base);
+      std::string chosen(path);
       g_free(path);
-      refresh_file_list(state);
-      update_breadcrumbs(state);
-      save_session_to_disk(state);
+      request_open_folder_path(state, chosen);
     }
     g_object_unref(file);
   }
@@ -3557,8 +3701,8 @@ static bool start_olitin_windows_hidden(IdeState* state,
 
   STARTUPINFOW si{};
   si.cb = sizeof(si);
-  si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-  si.wShowWindow = SW_HIDE;
+  // CREATE_NO_WINDOW hides the console cleanly without hiding child GUI windows (space3d/Tkinter).
+  si.dwFlags = STARTF_USESTDHANDLES;
   si.hStdOutput = out_w;
   si.hStdError = err_w;
   si.hStdInput = nullptr;
@@ -3837,13 +3981,54 @@ static void download_olitin(IdeState* state, const char* file_path,
                                       context);
 }
 
+static bool reload_tab_from_disk_if_changed(IdeState* state, EditorTab* tab) {
+  if (!state || !tab || !tab->file_path || tab->dirty) return false;
+  if (!g_file_test(tab->file_path, G_FILE_TEST_IS_REGULAR)) return false;
+
+  gchar* contents = nullptr;
+  gsize length = 0;
+  if (!g_file_get_contents(tab->file_path, &contents, &length, nullptr)) {
+    return false;
+  }
+  gchar* valid = g_utf8_make_valid(contents ? contents : "", static_cast<gssize>(length));
+  g_free(contents);
+  std::string disk_text(valid ? valid : "");
+  g_free(valid);
+
+  if (disk_text == tab->saved_content) {
+    return false;
+  }
+
+  // External change detected on disk while tab was clean -> reload silently!
+  bool prev_sw = state->switching_tab;
+  state->switching_tab = true;
+  gtk_text_buffer_set_text(tab->buffer, disk_text.c_str(), -1);
+  tab->saved_content = disk_text;
+  tab->dirty = false;
+  state->switching_tab = prev_sw;
+
+  update_tab_visuals(state, tab);
+  if (tab == state->active_tab) {
+    rehighlight_tab(state, tab);
+    update_cursor_ui(state);
+    schedule_diagnostics(state, true);
+  }
+  set_status(state, tr(state, "Dosya diskten yenilendi", "File reloaded from disk"), "dot-ok");
+  return true;
+}
+
 static void run_project(IdeState* state) {
   if (is_process_running(state) || !state->active_tab) return;
   if (!state->active_tab->file_path) {
     show_save_dialog(state, state->active_tab, true);
     return;
   }
-  if (!save_tab(state, state->active_tab, state->active_tab->file_path)) return;
+  if (state->active_tab->dirty ||
+      !g_file_test(state->active_tab->file_path, G_FILE_TEST_IS_REGULAR)) {
+    if (!save_tab(state, state->active_tab, state->active_tab->file_path)) return;
+  } else {
+    reload_tab_from_disk_if_changed(state, state->active_tab);
+  }
 
   if (!state->project_folder) {
     state->project_folder = g_path_get_dirname(state->active_tab->file_path);
@@ -4208,7 +4393,7 @@ static std::vector<std::string> get_member_completions(const std::string& owner)
           "render", "focus", "unfocusOnHide", "visible", "velocity",
           "add", "remove", "run", "step", "stop", "gui", "mouse", "camera",
           "raycast", "intersects", "getCollisions", "isKeyDown", "wasKeyPressed",
-          "wasKeyReleased", "getVisibleObjects", "isVisible", "setSkybox",
+          "wasKeyReleased", "getVisibleObjects", "isVisible", "setSkybox", "setResolution", "maximize", "restore", "maximized", "fullscreen",
           "setIcon", "playSound", "playAnimation", "emit", "clear",
           "play", "pause", "resume", "wait", "cancel", "tostring", "toint", "tofloat", "type", "len"};
 }
@@ -4654,6 +4839,934 @@ static std::string mask_strings_and_plain_comments(const std::string& line) {
   return out;
 }
 
+
+enum ScanTokKind {
+  STK_IDENT = 0,
+  STK_NUM,
+  STK_STR,
+  STK_TAG,
+  STK_SIT,
+  STK_OP,
+  STK_NL
+};
+
+struct ScanTok {
+  ScanTokKind kind = STK_OP;
+  std::string text;
+  int line = 1;
+  int col = 1;
+  int end_col = 2;
+};
+
+static std::vector<ScanTok> tokenize_for_diagnostics(const std::string& src) {
+  std::vector<ScanTok> toks;
+  size_t i = 0, n = src.size();
+  int line = 1, col = 1;
+
+  auto advance_utf8 = [&](size_t& idx, int& c) {
+    unsigned char ch = static_cast<unsigned char>(src[idx]);
+    if (ch < 0x80) { ++idx; }
+    else if ((ch & 0xE0) == 0xC0 && idx + 1 < n) { idx += 2; }
+    else if ((ch & 0xF0) == 0xE0 && idx + 2 < n) { idx += 3; }
+    else if ((ch & 0xF8) == 0xF0 && idx + 3 < n) { idx += 4; }
+    else { ++idx; }
+    ++c;
+  };
+
+  struct TplState { int brace_depth = 0; };
+  std::vector<TplState> tpl_stack;
+
+  auto scan_backtick_body = [&]() {
+    int sline = line, scol = col;
+    while (i < n) {
+      if (src[i] == '\\' && i + 1 < n) {
+        advance_utf8(i, col);
+        if (i < n) {
+          if (src[i] == '\n') { ++i; ++line; col = 1; }
+          else advance_utf8(i, col);
+        }
+        continue;
+      }
+      if (src[i] == '`') {
+        ++i; ++col;
+        toks.push_back({STK_STR, "`...`", sline, scol, col});
+        return;
+      }
+      if (src[i] == '{') {
+        toks.push_back({STK_STR, "`...`", sline, scol, col});
+        ++i; ++col;
+        tpl_stack.push_back({1});
+        toks.push_back({STK_OP, "(", line, col - 1, col});
+        return;
+      }
+      if (src[i] == '\n') { ++i; ++line; col = 1; }
+      else advance_utf8(i, col);
+    }
+    toks.push_back({STK_STR, "`...`", sline, scol, col});
+  };
+
+  while (i < n) {
+    char ch = src[i];
+    char nxt = (i + 1 < n) ? src[i + 1] : '\0';
+    char nxt2 = (i + 2 < n) ? src[i + 2] : '\0';
+
+    if (ch == '\r') { ++i; continue; }
+    if (ch == '\n') {
+      if (toks.empty() || toks.back().kind != STK_NL) {
+        toks.push_back({STK_NL, "\n", line, col, col + 1});
+      }
+      ++i; ++line; col = 1;
+      continue;
+    }
+    if (ch == ' ' || ch == '\t') { ++i; ++col; continue; }
+
+    if (ch == '|') {
+      if (nxt == '>') {
+        i += 2; col += 2;
+        while (i < n && src[i] != '<') {
+          if (src[i] == '\n') { ++i; ++line; col = 1; }
+          else advance_utf8(i, col);
+        }
+        if (i < n && src[i] == '<') { ++i; ++col; }
+        continue;
+      }
+      if (nxt == '?' || nxt == '!') {
+        int sc = col;
+        std::string st = src.substr(i, 2);
+        i += 2; col += 2;
+        if (i < n && src[i] == '>') { st += '>'; ++i; ++col; }
+        toks.push_back({STK_SIT, st, line, sc, col});
+        continue;
+      }
+      while (i < n && src[i] != '\n') advance_utf8(i, col);
+      continue;
+    }
+
+    if (!tpl_stack.empty()) {
+      if (ch == '{') {
+        ++tpl_stack.back().brace_depth;
+      } else if (ch == '}') {
+        --tpl_stack.back().brace_depth;
+        if (tpl_stack.back().brace_depth == 0) {
+          tpl_stack.pop_back();
+          int sc = col;
+          ++i; ++col;
+          toks.push_back({STK_OP, ")", line, sc, col});
+          scan_backtick_body();
+          continue;
+        }
+      }
+    }
+
+    if (ch == '"' || ch == '\'') {
+      int sl = line, sc = col;
+      char q = ch;
+      ++i; ++col;
+      while (i < n && src[i] != q && src[i] != '\n') {
+        if (src[i] == '\\' && i + 1 < n) {
+          advance_utf8(i, col);
+          if (i < n && src[i] != '\n') advance_utf8(i, col);
+          continue;
+        }
+        advance_utf8(i, col);
+      }
+      if (i < n && src[i] == q) { ++i; ++col; }
+      toks.push_back({STK_STR, "\"\"", sl, sc, col});
+      continue;
+    }
+    if (ch == '`') {
+      ++i; ++col;
+      scan_backtick_body();
+      continue;
+    }
+
+    if (ch == '@' && (std::isalpha(static_cast<unsigned char>(nxt)) || nxt == '_')) {
+      int sc = col;
+      size_t s = i;
+      i += 2; col += 2;
+      while (i < n && (std::isalnum(static_cast<unsigned char>(src[i])) || src[i] == '_')) {
+        ++i; ++col;
+      }
+      toks.push_back({STK_TAG, src.substr(s, i - s), line, sc, col});
+      continue;
+    }
+
+    if (std::isalpha(static_cast<unsigned char>(ch)) || ch == '_') {
+      int sc = col;
+      size_t s = i;
+      ++i; ++col;
+      while (i < n && (std::isalnum(static_cast<unsigned char>(src[i])) || src[i] == '_')) {
+        ++i; ++col;
+      }
+      toks.push_back({STK_IDENT, src.substr(s, i - s), line, sc, col});
+      continue;
+    }
+
+    if (std::isdigit(static_cast<unsigned char>(ch)) ||
+        (ch == '.' && std::isdigit(static_cast<unsigned char>(nxt)))) {
+      int sc = col;
+      size_t s = i;
+      if (ch == '0' && (nxt == 'x' || nxt == 'X')) {
+        i += 2; col += 2;
+        while (i < n && (std::isxdigit(static_cast<unsigned char>(src[i])) || src[i] == '_')) {
+          ++i; ++col;
+        }
+      } else {
+        bool seen_dot = (ch == '.');
+        ++i; ++col;
+        while (i < n) {
+          if (std::isdigit(static_cast<unsigned char>(src[i])) || src[i] == '_') {
+            ++i; ++col;
+          } else if (src[i] == '.' && !seen_dot && i + 1 < n &&
+                     std::isdigit(static_cast<unsigned char>(src[i + 1]))) {
+            seen_dot = true; ++i; ++col;
+          } else {
+            break;
+          }
+        }
+        if (i < n && (src[i] == 'f' || src[i] == 'i')) {
+          while (i < n && std::isalnum(static_cast<unsigned char>(src[i]))) { ++i; ++col; }
+        }
+      }
+      toks.push_back({STK_NUM, src.substr(s, i - s), line, sc, col});
+      continue;
+    }
+
+    int sc = col;
+    if ((ch == '-' && nxt == '?' && nxt2 == '-') ||
+        (ch == '?' && nxt == '?' && nxt2 == '=') ||
+        (ch == '\\' && nxt == '/' && nxt2 == '=') ||
+        (ch == '*' && nxt == '*' && nxt2 == '=') ||
+        (ch == '/' && nxt == '/' && nxt2 == '=')) {
+      toks.push_back({STK_OP, src.substr(i, 3), line, sc, sc + 3});
+      i += 3; col += 3;
+      continue;
+    }
+    if ((ch == '=' && (nxt == '=' || nxt == '>')) ||
+        (ch == '!' && nxt == '=') ||
+        (ch == '~' && nxt == '=') ||
+        (ch == '<' && nxt == '=') ||
+        (ch == '>' && nxt == '=') ||
+        (ch == '?' && (nxt == '?' || nxt == '.' || nxt == '[')) ||
+        (ch == '.' && nxt == '.') ||
+        (ch == '\\' && nxt == '/') ||
+        (ch == '*' && (nxt == '*' || nxt == '=')) ||
+        (ch == '/' && (nxt == '/' || nxt == '=')) ||
+        (ch == '+' && nxt == '=') ||
+        (ch == '-' && (nxt == '=' || nxt == '>')) ||
+        (ch == '%' && nxt == '=')) {
+      toks.push_back({STK_OP, src.substr(i, 2), line, sc, sc + 2});
+      i += 2; col += 2;
+      continue;
+    }
+
+    std::string one(1, ch);
+    advance_utf8(i, col);
+    toks.push_back({STK_OP, one, line, sc, col});
+  }
+  return toks;
+}
+
+static bool is_olitin_reserved_or_builtin(const std::string& w) {
+  static const std::set<std::string> kAll = {
+      "variable", "const", "local", "global", "void",
+      "true", "false", "null", "and", "or", "not", "in",
+      "if", "then", "else", "elseif", "end",
+      "while", "do", "for", "repeat", "until",
+      "function", "fn", "delay", "try", "catch", "finally", "throw",
+      "with", "as", "return", "selfReturn", "break", "continue",
+      "this", "self", "super", "class", "extends", "new",
+      "struct", "enum", "defer", "switch", "case", "default",
+      "import", "pyimport", "from",
+      "int", "integer", "float", "string", "str", "bool", "boolean", "table", "color",
+      "print", "input", "richPrint", "richInput", "richFormat", "wait",
+      "type", "isinstance", "tostring", "toint", "tofloat", "tobool",
+      "len", "pairs", "ipairs", "range", "error", "require",
+      "io", "math", "Color3", "task", "Parent"
+  };
+  if (kAll.count(w)) return true;
+  if (w.size() > 6 && w.compare(0, 6, "Parent") == 0) {
+    bool all_d = true;
+    for (size_t k = 6; k < w.size(); ++k) {
+      if (!std::isdigit(static_cast<unsigned char>(w[k]))) { all_d = false; break; }
+    }
+    if (all_d) return true;
+  }
+  return false;
+}
+
+static bool is_known_olitin_tag(const std::string& tag_with_at) {
+  static const std::set<std::string> kTags = {
+      "@NoNullable", "@NN",
+      "@SCES", "@SituationalCommentErrorState",
+      "@Override", "@Ovr",
+      "@Final", "@Fin",
+      "@Abstract", "@Abs",
+      "@Static", "@Stat",
+      "@Protected", "@Prot",
+      "@Cache", "@Cch",
+      "@Deprecated", "@Dep",
+      "@NoAssignCancel", "@NAC",
+      "@NoPrintCancel", "@NPC",
+      "@NoSelfReturnEffect", "@NSRE"
+  };
+  return kTags.count(tag_with_at) > 0;
+}
+
+static bool is_assign_op_diag(const std::string& op) {
+  return op == "=" || op == "+=" || op == "-=" || op == "*=" ||
+         op == "/=" || op == "//=" || op == "%=" || op == "**=" ||
+         op == "\\/=" || op == "?""?=";
+}
+
+static bool is_zero_numeric_literal(const std::string& lit) {
+  if (lit.empty()) return false;
+  if (lit.size() >= 2 && lit[0] == '0' && (lit[1] == 'x' || lit[1] == 'X')) {
+    for (size_t k = 2; k < lit.size(); ++k) {
+      if (lit[k] != '0' && lit[k] != '_') return false;
+    }
+    return lit.size() > 2;
+  }
+  bool has_digit = false;
+  for (size_t k = 0; k < lit.size(); ++k) {
+    char c = lit[k];
+    if (c == 'f' || c == 'i') break;
+    if (c == '_' || c == '.') continue;
+    if (c == '0') { has_digit = true; continue; }
+    return false;
+  }
+  return has_digit;
+}
+
+static void run_semantic_diagnostics(IdeState* state, EditorTab* tab,
+                                     const std::string& src) {
+  auto toks = tokenize_for_diagnostics(src);
+  size_t n = toks.size();
+  if (n == 0) return;
+
+  auto is_scope_mod = [](const std::string& w) {
+    return w == "local" || w == "global" || w == "l" || w == "g";
+  };
+  auto is_const_mod = [](const std::string& w) {
+    return w == "const" || w == "c";
+  };
+  auto is_type_tok = [](const std::string& w) {
+    if (w == "int" || w == "integer" || w == "float" || w == "string" || w == "str" ||
+        w == "bool" || w == "boolean" || w == "table" || w == "color" || w == "void" ||
+        w == "i" || w == "f" || w == "s" || w == "b" || w == "t") return true;
+    return w.size() > 1 && std::isupper(static_cast<unsigned char>(w[0]));
+  };
+  auto is_decl_kw = [](const std::string& w) {
+    return w == "variable" || w == "v" || w == "function" || w == "fn" ||
+           w == "class" || w == "struct" || w == "enum";
+  };
+
+  auto collect_param_names = [&](size_t lparen_idx, std::set<std::string>& dst,
+                                 std::set<size_t>& decl_token_indices) -> size_t {
+    int depth = 1;
+    size_t j = lparen_idx + 1;
+    std::vector<size_t> seg;
+    auto flush_seg = [&]() {
+      size_t eq_pos = seg.size();
+      int sub = 0;
+      for (size_t k = 0; k < seg.size(); ++k) {
+        const auto& tk = toks[seg[k]];
+        if (tk.kind == STK_OP) {
+          if (tk.text == "(" || tk.text == "{" || tk.text == "[") ++sub;
+          else if (tk.text == ")" || tk.text == "}" || tk.text == "]") --sub;
+          else if (sub == 0 && tk.text == "=") { eq_pos = k; break; }
+        }
+      }
+      for (size_t k = eq_pos; k > 0; --k) {
+        size_t ti = seg[k - 1];
+        if (toks[ti].kind == STK_IDENT) {
+          dst.insert(toks[ti].text);
+          for (size_t m = 0; m < k; ++m) decl_token_indices.insert(seg[m]);
+          break;
+        }
+      }
+      seg.clear();
+    };
+    while (j < n && depth > 0) {
+      if (toks[j].kind == STK_OP) {
+        if (toks[j].text == "(" || toks[j].text == "{" || toks[j].text == "[") {
+          ++depth;
+          seg.push_back(j);
+        } else if (toks[j].text == ")" || toks[j].text == "}" || toks[j].text == "]") {
+          --depth;
+          if (depth == 0) {
+            flush_seg();
+            return j;
+          }
+          seg.push_back(j);
+        } else if (depth == 1 && toks[j].text == ",") {
+          flush_seg();
+        } else {
+          seg.push_back(j);
+        }
+      } else if (toks[j].kind != STK_NL) {
+        seg.push_back(j);
+      }
+      ++j;
+    }
+    flush_seg();
+    return j;
+  };
+
+  std::set<std::string> declared_syms;
+  std::set<std::string> const_vars;
+  std::set<size_t> skip_ident_indices;
+  std::map<std::string, int> top_level_decls;
+  bool has_wildcard_import = false;
+
+  // Arrow lambda parameters `(a, b) =>` and `a =>`
+  for (size_t i = 0; i < n; ++i) {
+    if (toks[i].kind == STK_OP && toks[i].text == "=>") {
+      size_t prev = i;
+      while (prev > 0 && toks[prev - 1].kind == STK_NL) --prev;
+      if (prev > 0) {
+        --prev;
+        if (toks[prev].kind == STK_IDENT) {
+          declared_syms.insert(toks[prev].text);
+          skip_ident_indices.insert(prev);
+        } else if (toks[prev].kind == STK_OP && toks[prev].text == ")") {
+          int d = 1;
+          size_t k = prev;
+          while (k > 0 && d > 0) {
+            --k;
+            if (toks[k].kind == STK_OP && toks[k].text == ")") ++d;
+            else if (toks[k].kind == STK_OP && toks[k].text == "(") --d;
+          }
+          if (d == 0) collect_param_names(k, declared_syms, skip_ident_indices);
+        }
+      }
+    }
+  }
+
+  enum CtxKind { CTX_OTHER = 0, CTX_FUNC, CTX_LOOP, CTX_SWITCH, CTX_CLASS, CTX_STRUCT, CTX_ENUM };
+  struct BlockFrame {
+    CtxKind kind = CTX_OTHER;
+    int base_paren = 0;
+    int base_brack = 0;
+    int base_brace = 0;
+    bool terminated = false;
+    bool unreach_warned = false;
+  };
+  std::vector<BlockFrame> ctx_stack;
+  int paren_d = 0, brack_d = 0, brace_d = 0;
+
+  auto at_block_level = [&]() -> bool {
+    int bp = ctx_stack.empty() ? 0 : ctx_stack.back().base_paren;
+    int bk = ctx_stack.empty() ? 0 : ctx_stack.back().base_brack;
+    int br = ctx_stack.empty() ? 0 : ctx_stack.back().base_brace;
+    return paren_d == bp && brack_d == bk && brace_d == br;
+  };
+  auto in_table_literal = [&]() -> bool {
+    int br = ctx_stack.empty() ? 0 : ctx_stack.back().base_brace;
+    return brace_d > br;
+  };
+  auto prev_non_nl = [&](size_t idx) -> int {
+    size_t k = idx;
+    while (k > 0) {
+      --k;
+      if (toks[k].kind != STK_NL) return static_cast<int>(k);
+    }
+    return -1;
+  };
+  auto next_non_nl = [&](size_t idx) -> int {
+    size_t k = idx + 1;
+    while (k < n) {
+      if (toks[k].kind != STK_NL) return static_cast<int>(k);
+      ++k;
+    }
+    return -1;
+  };
+
+  auto push_diag = [&](const DiagnosticItem& d) {
+    if (tab->static_diags.size() >= 120) return;  // cap to keep editor snappy on huge broken files
+    for (const auto& ex : tab->static_diags) {
+      if (ex.line == d.line && ex.start_col == d.start_col && ex.message == d.message) return;
+    }
+    tab->static_diags.push_back(d);
+  };
+
+  // PASS 1: Collect declarations, imports, loop vars, table keys, enum/struct fields
+  bool at_stmt_start = true;
+  for (size_t i = 0; i < n; ++i) {
+    const auto& tk = toks[i];
+    if (tk.kind == STK_NL) {
+      if (at_block_level()) at_stmt_start = true;
+      continue;
+    }
+    if (tk.kind == STK_OP) {
+      if (tk.text == ";") { at_stmt_start = true; continue; }
+      if (tk.text == "(") { ++paren_d; at_stmt_start = false; continue; }
+      if (tk.text == ")") { if (paren_d > 0) --paren_d; at_stmt_start = false; continue; }
+      if (tk.text == "[") { ++brack_d; at_stmt_start = false; continue; }
+      if (tk.text == "]") { if (brack_d > 0) --brack_d; at_stmt_start = false; continue; }
+      if (tk.text == "{") { ++brace_d; at_stmt_start = false; continue; }
+      if (tk.text == "}") { if (brace_d > 0) --brace_d; at_stmt_start = false; continue; }
+      if (tk.text == "=>") {
+        int nx = next_non_nl(i);
+        if (nx >= 0 && toks[nx].kind == STK_IDENT && toks[nx].text == "do") {
+          ctx_stack.push_back({CTX_FUNC, paren_d, brack_d, brace_d, false, false});
+          i = static_cast<size_t>(nx);
+          at_stmt_start = true;
+          continue;
+        }
+      }
+      at_stmt_start = false;
+      continue;
+    }
+    if (tk.kind == STK_TAG || tk.kind == STK_SIT) continue;
+
+    if (in_table_literal() && tk.kind == STK_IDENT) {
+      int nx = next_non_nl(i);
+      if (nx >= 0 && toks[nx].kind == STK_OP && toks[nx].text == "=") {
+        skip_ident_indices.insert(i);
+        at_stmt_start = false;
+        continue;
+      }
+    }
+
+    if (!ctx_stack.empty() && ctx_stack.back().kind == CTX_ENUM && at_stmt_start &&
+        tk.kind == STK_IDENT && tk.text != "end") {
+      skip_ident_indices.insert(i);
+      at_stmt_start = false;
+      continue;
+    }
+
+    if (!ctx_stack.empty() && ctx_stack.back().kind == CTX_STRUCT && at_stmt_start &&
+        tk.kind == STK_IDENT && tk.text != "end" && tk.text != "function" && tk.text != "fn") {
+      if (is_type_tok(tk.text) && i + 1 < n && toks[i + 1].kind == STK_IDENT) {
+        skip_ident_indices.insert(i);
+        skip_ident_indices.insert(i + 1);
+        i += 1;
+        at_stmt_start = false;
+        continue;
+      } else {
+        skip_ident_indices.insert(i);
+        at_stmt_start = false;
+        continue;
+      }
+    }
+
+    if (tk.kind == STK_IDENT && (tk.text == "import" || tk.text == "pyimport")) {
+      size_t j = i + 1;
+      std::string last_mod;
+      while (j < n && toks[j].kind != STK_NL && !(toks[j].kind == STK_OP && toks[j].text == ";")) {
+        if (toks[j].kind == STK_IDENT && toks[j].text == "as") {
+          if (j + 1 < n && toks[j + 1].kind == STK_IDENT) {
+            declared_syms.insert(toks[j + 1].text);
+            skip_ident_indices.insert(j + 1);
+            last_mod.clear();
+            j += 2;
+            continue;
+          }
+        } else if (toks[j].kind == STK_IDENT) {
+          last_mod = toks[j].text;
+          skip_ident_indices.insert(j);
+        } else if (toks[j].kind == STK_OP && toks[j].text == ",") {
+          if (!last_mod.empty()) declared_syms.insert(last_mod);
+          last_mod.clear();
+        }
+        ++j;
+      }
+      if (!last_mod.empty()) declared_syms.insert(last_mod);
+      i = (j > i) ? (j - 1) : i;
+      at_stmt_start = false;
+      continue;
+    }
+
+    if (tk.kind == STK_IDENT && tk.text == "from") {
+      size_t j = i + 1;
+      while (j < n && !(toks[j].kind == STK_IDENT && toks[j].text == "import")) {
+        if (toks[j].kind == STK_IDENT) skip_ident_indices.insert(j);
+        ++j;
+      }
+      if (j < n && toks[j].kind == STK_IDENT && toks[j].text == "import") {
+        ++j;
+        bool in_parens = false;
+        if (j < n && toks[j].kind == STK_OP && toks[j].text == "(") {
+          in_parens = true;
+          ++j;
+        }
+        std::string pending_imp;
+        while (j < n) {
+          if (!in_parens && (toks[j].kind == STK_NL || (toks[j].kind == STK_OP && toks[j].text == ";"))) break;
+          if (in_parens && toks[j].kind == STK_OP && toks[j].text == ")") { ++j; break; }
+          if (toks[j].kind == STK_OP && toks[j].text == "*") {
+            has_wildcard_import = true;
+          } else if (toks[j].kind == STK_IDENT && toks[j].text == "as") {
+            if (j + 1 < n && toks[j + 1].kind == STK_IDENT) {
+              declared_syms.insert(toks[j + 1].text);
+              skip_ident_indices.insert(j + 1);
+              pending_imp.clear();
+              j += 2;
+              continue;
+            }
+          } else if (toks[j].kind == STK_IDENT) {
+            pending_imp = toks[j].text;
+            skip_ident_indices.insert(j);
+          } else if (toks[j].kind == STK_OP && toks[j].text == ",") {
+            if (!pending_imp.empty()) declared_syms.insert(pending_imp);
+            pending_imp.clear();
+          }
+          ++j;
+        }
+        if (!pending_imp.empty()) declared_syms.insert(pending_imp);
+        i = (j > i) ? (j - 1) : i;
+      }
+      at_stmt_start = false;
+      continue;
+    }
+
+    if (at_stmt_start && tk.kind == STK_IDENT &&
+        (is_scope_mod(tk.text) || is_const_mod(tk.text) || is_type_tok(tk.text) || is_decl_kw(tk.text))) {
+      std::vector<size_t> chain;
+      size_t scan = i;
+      bool reached_decl = false;
+      bool is_const_decl = false;
+      for (int step = 0; step < 5 && scan < n; ++step) {
+        if (toks[scan].kind != STK_IDENT) break;
+        const std::string& w = toks[scan].text;
+        chain.push_back(scan);
+        if (is_const_mod(w)) is_const_decl = true;
+        if (is_decl_kw(w)) { reached_decl = true; break; }
+        if (!(is_scope_mod(w) || is_const_mod(w) || is_type_tok(w))) break;
+        ++scan;
+      }
+      if (reached_decl && !chain.empty()) {
+        const std::string& dkw = toks[chain.back()].text;
+        size_t after = chain.back() + 1;
+        if (after < n && toks[after].kind == STK_IDENT) {
+          for (size_t idx_c : chain) skip_ident_indices.insert(idx_c);
+          skip_ident_indices.insert(after);
+          std::string sym = toks[after].text;
+          declared_syms.insert(sym);
+          if (is_const_decl && (dkw == "variable" || dkw == "v")) {
+            const_vars.insert(sym);
+          }
+          if (ctx_stack.empty()) {
+            if (top_level_decls.count(sym)) {
+              std::string msg = "'" + sym + "' " +
+                                tr(state, "bu dosyada zaten tanımlanmış (satır ",
+                                   "is already declared in this file (line ") +
+                                std::to_string(top_level_decls[sym]) + ").";
+              push_diag({toks[after].line, toks[after].col, toks[after].end_col, msg, true, false});
+            } else {
+              top_level_decls[sym] = toks[after].line;
+            }
+          }
+          if (dkw == "function" || dkw == "fn") {
+            ctx_stack.push_back({CTX_FUNC, paren_d, brack_d, brace_d, false, false});
+            if (after + 1 < n && toks[after + 1].kind == STK_OP && toks[after + 1].text == "(") {
+              i = collect_param_names(after + 1, declared_syms, skip_ident_indices);
+            } else {
+              i = after;
+            }
+            at_stmt_start = false;
+            continue;
+          } else if (dkw == "class") {
+            ctx_stack.push_back({CTX_CLASS, paren_d, brack_d, brace_d, false, false});
+            i = after;
+            at_stmt_start = false;
+            continue;
+          } else if (dkw == "struct") {
+            ctx_stack.push_back({CTX_STRUCT, paren_d, brack_d, brace_d, false, false});
+            i = after;
+            at_stmt_start = false;
+            continue;
+          } else if (dkw == "enum") {
+            ctx_stack.push_back({CTX_ENUM, paren_d, brack_d, brace_d, false, false});
+            i = after;
+            at_stmt_start = false;
+            continue;
+          } else {
+            i = after;
+            at_stmt_start = false;
+            continue;
+          }
+        }
+      }
+    }
+
+    if (tk.kind == STK_IDENT && (tk.text == "function" || tk.text == "fn")) {
+      int pr = prev_non_nl(i);
+      if (!(pr >= 0 && toks[pr].kind == STK_OP && (toks[pr].text == "." || toks[pr].text == "?."))) {
+        ctx_stack.push_back({CTX_FUNC, paren_d, brack_d, brace_d, false, false});
+        if (i + 1 < n && toks[i + 1].kind == STK_OP && toks[i + 1].text == "(") {
+          i = collect_param_names(i + 1, declared_syms, skip_ident_indices);
+        }
+        at_stmt_start = false;
+        continue;
+      }
+    }
+
+    if (tk.kind == STK_IDENT && tk.text == "for") {
+      int pr = prev_non_nl(i);
+      if (!(pr >= 0 && toks[pr].kind == STK_OP && (toks[pr].text == "." || toks[pr].text == "?."))) {
+        ctx_stack.push_back({CTX_LOOP, paren_d, brack_d, brace_d, false, false});
+        size_t j = i + 1;
+        while (j < n && toks[j].kind != STK_NL) {
+          if (toks[j].kind == STK_IDENT && toks[j].text == "in") break;
+          if (toks[j].kind == STK_OP && toks[j].text == "=") break;
+          if (toks[j].kind == STK_IDENT) {
+            declared_syms.insert(toks[j].text);
+            skip_ident_indices.insert(j);
+          }
+          ++j;
+        }
+        at_stmt_start = false;
+        continue;
+      }
+    }
+
+    if (tk.kind == STK_IDENT && tk.text == "catch") {
+      if (i + 1 < n && toks[i + 1].kind == STK_IDENT && toks[i + 1].text != "end") {
+        declared_syms.insert(toks[i + 1].text);
+        skip_ident_indices.insert(i + 1);
+      }
+      at_stmt_start = false;
+      continue;
+    }
+
+    if (tk.kind == STK_IDENT && tk.text == "as") {
+      if (i + 1 < n && toks[i + 1].kind == STK_IDENT) {
+        declared_syms.insert(toks[i + 1].text);
+        skip_ident_indices.insert(i + 1);
+      }
+      at_stmt_start = false;
+      continue;
+    }
+
+    if (tk.kind == STK_IDENT) {
+      int pr = prev_non_nl(i);
+      bool after_dot = (pr >= 0 && toks[pr].kind == STK_OP && (toks[pr].text == "." || toks[pr].text == "?."));
+      if (!after_dot) {
+        if (tk.text == "while" || tk.text == "repeat") ctx_stack.push_back({CTX_LOOP, paren_d, brack_d, brace_d, false, false});
+        else if (tk.text == "switch") ctx_stack.push_back({CTX_SWITCH, paren_d, brack_d, brace_d, false, false});
+        else if (tk.text == "if" || tk.text == "try" || tk.text == "with" || tk.text == "delay")
+          ctx_stack.push_back({CTX_OTHER, paren_d, brack_d, brace_d, false, false});
+        else if (tk.text == "end" || tk.text == "until") {
+          if (!ctx_stack.empty()) ctx_stack.pop_back();
+        }
+      }
+    }
+
+    if (tk.kind == STK_IDENT && (tk.text == "then" || tk.text == "do")) {
+      at_stmt_start = true;
+    } else {
+      at_stmt_start = false;
+    }
+  }
+
+  // PASS 2: Semantic & Lint Validation (Errors + Warnings)
+  ctx_stack.clear();
+  paren_d = 0; brack_d = 0; brace_d = 0;
+  int func_depth = 0, loop_depth = 0, switch_depth = 0;
+
+  auto push_ctx = [&](CtxKind c) {
+    ctx_stack.push_back({c, paren_d, brack_d, brace_d, false, false});
+    if (c == CTX_FUNC) ++func_depth;
+    else if (c == CTX_LOOP) ++loop_depth;
+    else if (c == CTX_SWITCH) ++switch_depth;
+  };
+  auto pop_ctx = [&]() {
+    if (ctx_stack.empty()) return;
+    CtxKind c = ctx_stack.back().kind;
+    ctx_stack.pop_back();
+    if (c == CTX_FUNC && func_depth > 0) --func_depth;
+    else if (c == CTX_LOOP && loop_depth > 0) --loop_depth;
+    else if (c == CTX_SWITCH && switch_depth > 0) --switch_depth;
+  };
+
+  bool stmt_start = true;
+  for (size_t i = 0; i < n; ++i) {
+    const auto& tk = toks[i];
+
+    if (tk.kind == STK_NL) {
+      if (at_block_level()) stmt_start = true;
+      continue;
+    }
+
+    if (tk.kind == STK_TAG) {
+      if (!is_known_olitin_tag(tk.text)) {
+        std::string msg = std::string(tr(state, "Bilinmeyen @Tag dekoratörü: '",
+                                         "Unknown @Tag decorator: '")) +
+                          tk.text + "'.";
+        push_diag({tk.line, tk.col, tk.end_col, msg, false, false});
+      }
+      continue;
+    }
+
+    if (tk.kind == STK_SIT) continue;
+
+    if (tk.kind == STK_IDENT) {
+      int pr = prev_non_nl(i);
+      bool after_dot = (pr >= 0 && toks[pr].kind == STK_OP && (toks[pr].text == "." || toks[pr].text == "?."));
+      if (!after_dot && (tk.text == "else" || tk.text == "elseif" || tk.text == "catch" ||
+                         tk.text == "finally" || tk.text == "case" || tk.text == "default")) {
+        if (!ctx_stack.empty()) {
+          ctx_stack.back().terminated = false;
+          ctx_stack.back().unreach_warned = false;
+        }
+        stmt_start = (tk.text == "else" || tk.text == "finally" || tk.text == "default");
+        continue;
+      }
+      if (!after_dot && (tk.text == "end" || tk.text == "until")) {
+        pop_ctx();
+        stmt_start = false;
+        continue;
+      }
+    }
+
+    if (stmt_start && at_block_level() && !ctx_stack.empty()) {
+      if (ctx_stack.back().terminated && !ctx_stack.back().unreach_warned) {
+        ctx_stack.back().unreach_warned = true;
+        push_diag({tk.line, tk.col, tk.end_col,
+                   tr(state, "Erişilemeyen kod (önceki return/break/continue/throw sonrası).",
+                      "Unreachable code after return/break/continue/throw."),
+                   true, false});
+      }
+    }
+
+    if (tk.kind == STK_OP) {
+      if (tk.text == ";") { stmt_start = true; continue; }
+      if (tk.text == "(") { ++paren_d; stmt_start = false; continue; }
+      if (tk.text == ")") { if (paren_d > 0) --paren_d; stmt_start = false; continue; }
+      if (tk.text == "[") { ++brack_d; stmt_start = false; continue; }
+      if (tk.text == "]") { if (brack_d > 0) --brack_d; stmt_start = false; continue; }
+      if (tk.text == "{") { ++brace_d; stmt_start = false; continue; }
+      if (tk.text == "}") { if (brace_d > 0) --brace_d; stmt_start = false; continue; }
+
+      if (tk.text == "=>") {
+        int nx = next_non_nl(i);
+        if (nx >= 0 && toks[nx].kind == STK_IDENT && toks[nx].text == "do") {
+          push_ctx(CTX_FUNC);
+          i = static_cast<size_t>(nx);
+          stmt_start = true;
+          continue;
+        }
+      }
+
+      if ((tk.text == "/" || tk.text == "//" || tk.text == "%") &&
+          i + 1 < n && toks[i + 1].kind == STK_NUM && is_zero_numeric_literal(toks[i + 1].text)) {
+        push_diag({toks[i + 1].line, tk.col, toks[i + 1].end_col,
+                   tr(state, "Sıfıra bölme hatası.", "Division by zero."),
+                   false, false});
+      }
+
+      stmt_start = false;
+      continue;
+    }
+
+    if (stmt_start && at_block_level() && (tk.kind == STK_NUM || tk.kind == STK_STR)) {
+      bool ends_here = (i + 1 >= n || toks[i + 1].kind == STK_NL ||
+                        (toks[i + 1].kind == STK_OP && toks[i + 1].text == ";"));
+      if (ends_here) {
+        push_diag({tk.line, tk.col, tk.end_col,
+                   tr(state, "Etkisiz ifade: bu değer kullanılmıyor.",
+                      "Statement has no effect: value is unused."),
+                   true, false});
+      }
+      stmt_start = false;
+      continue;
+    }
+
+    if (tk.kind == STK_IDENT) {
+      int pr = prev_non_nl(i);
+      bool after_dot = (pr >= 0 && toks[pr].kind == STK_OP && (toks[pr].text == "." || toks[pr].text == "?."));
+      bool after_hash = (pr >= 0 && toks[pr].kind == STK_OP && toks[pr].text == "#");
+
+      if (!after_dot && !after_hash) {
+        if (tk.text == "function" || tk.text == "fn") push_ctx(CTX_FUNC);
+        else if (tk.text == "for" || tk.text == "while" || tk.text == "repeat") push_ctx(CTX_LOOP);
+        else if (tk.text == "switch") push_ctx(CTX_SWITCH);
+        else if (tk.text == "class") push_ctx(CTX_CLASS);
+        else if (tk.text == "struct") push_ctx(CTX_STRUCT);
+        else if (tk.text == "enum") push_ctx(CTX_ENUM);
+        else if (tk.text == "if" || tk.text == "try" || tk.text == "with" || tk.text == "delay")
+          push_ctx(CTX_OTHER);
+
+        if (tk.text == "break") {
+          if (loop_depth == 0 && switch_depth == 0) {
+            push_diag({tk.line, tk.col, tk.end_col,
+                       tr(state, "'break' yalnızca bir döngü veya switch içinde kullanılabilir.",
+                          "'break' can only be used inside a loop or switch."),
+                       false, false});
+          }
+          if (stmt_start && !ctx_stack.empty()) ctx_stack.back().terminated = true;
+        } else if (tk.text == "continue") {
+          if (loop_depth == 0) {
+            push_diag({tk.line, tk.col, tk.end_col,
+                       tr(state, "'continue' yalnızca bir döngü içinde kullanılabilir.",
+                          "'continue' can only be used inside a loop."),
+                       false, false});
+          }
+          if (stmt_start && !ctx_stack.empty()) ctx_stack.back().terminated = true;
+        } else if (tk.text == "return" || tk.text == "selfReturn") {
+          if (func_depth == 0) {
+            push_diag({tk.line, tk.col, tk.end_col,
+                       tr(state, "'return' yalnızca bir fonksiyon içinde kullanılabilir.",
+                          "'return' can only be used inside a function."),
+                       false, false});
+          }
+          if (stmt_start && !ctx_stack.empty()) ctx_stack.back().terminated = true;
+        } else if (tk.text == "throw") {
+          if (stmt_start && !ctx_stack.empty()) ctx_stack.back().terminated = true;
+        }
+
+        bool is_decl_pos = (skip_ident_indices.count(i) > 0);
+        if (!is_decl_pos && !is_olitin_reserved_or_builtin(tk.text) &&
+            !declared_syms.count(tk.text) && !has_wildcard_import) {
+          std::string msg = std::string(tr(state, "Tanımsız değişken veya sembol: '",
+                                           "Undefined variable or symbol: '")) +
+                            tk.text + "'.";
+          push_diag({tk.line, tk.col, tk.end_col, msg, false, false});
+        } else if (!is_decl_pos && const_vars.count(tk.text)) {
+          if (i + 1 < n && toks[i + 1].kind == STK_OP && is_assign_op_diag(toks[i + 1].text)) {
+            std::string msg = std::string(tr(state, "Sabit (const) değişkene tekrar atama yapılamaz: '",
+                                             "Cannot reassign const variable: '")) +
+                              tk.text + "'.";
+            push_diag({tk.line, tk.col, tk.end_col, msg, false, false});
+          }
+        } else if (!is_decl_pos && stmt_start && at_block_level() &&
+                   !is_olitin_reserved_or_builtin(tk.text)) {
+          bool ends_here = (i + 1 >= n || toks[i + 1].kind == STK_NL ||
+                            (toks[i + 1].kind == STK_OP && toks[i + 1].text == ";"));
+          if (ends_here) {
+            std::string msg = std::string(tr(state, "Etkisiz ifade: '", "Statement has no effect: '")) +
+                              tk.text + tr(state, "' sonucu kullanılmıyor.", "' is unused.");
+            push_diag({tk.line, tk.col, tk.end_col, msg, true, false});
+          }
+        }
+
+        if (i + 2 < n && toks[i + 1].kind == STK_OP &&
+            (toks[i + 1].text == "==" || toks[i + 1].text == "!=" || toks[i + 1].text == "~=") &&
+            toks[i + 2].kind == STK_IDENT && toks[i + 2].text == tk.text) {
+          bool rhs_has_dot_or_call = (i + 3 < n && toks[i + 3].kind == STK_OP &&
+                                      (toks[i + 3].text == "." || toks[i + 3].text == "(" || toks[i + 3].text == "["));
+          if (!rhs_has_dot_or_call) {
+            std::string msg = std::string(tr(state, "Kendisiyle karşılaştırma: '", "Self-comparison: '")) +
+                              tk.text + " " + toks[i + 1].text + " " + tk.text + "'.";
+            push_diag({tk.line, tk.col, toks[i + 2].end_col, msg, true, false});
+          }
+        }
+      }
+
+      if (!after_dot && (tk.text == "then" || tk.text == "do")) {
+        stmt_start = true;
+      } else {
+        stmt_start = false;
+      }
+      continue;
+    }
+
+    stmt_start = false;
+  }
+}
+
 static void scan_static_diagnostics(IdeState* state, EditorTab* tab) {
   if (!state || !tab || !tab->buffer) return;
   tab->static_diags.clear();
@@ -4888,6 +6001,9 @@ static void scan_static_diagnostics(IdeState* state, EditorTab* tab) {
       }
     }
   }
+
+  // Run full 2-pass semantic & lint analyzer (undefined symbols, const reassignment, unknown @Tags, etc.)
+  run_semantic_diagnostics(state, tab, src);
 }
 
 // Parse JSON from `olitin check --stdin --json`
@@ -5017,8 +6133,7 @@ static gpointer diag_worker_thread(gpointer data) {
 
     STARTUPINFOW si{};
     si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
+    si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = in_r;
     si.hStdOutput = out_w;
     si.hStdError = out_w;
@@ -5563,9 +6678,18 @@ static bool restore_session_from_disk(IdeState* state) {
     g_strfreev(files_list);
   }
 
+  GError* err = nullptr;
+  int cl = g_key_file_get_integer(kf, "Session", "active_cursor_line", &err);
+  if (!err && cl >= 1) state->saved_cursor_line = cl;
+  g_clear_error(&err);
+  int cc = g_key_file_get_integer(kf, "Session", "active_cursor_col", &err);
+  if (!err && cc >= 1) state->saved_cursor_col = cc;
+  g_clear_error(&err);
+
   if (!active_target.empty()) {
     if (EditorTab* act = find_tab_by_path(state, active_target.c_str())) {
       switch_to_tab(state, act);
+      jump_to_line_col(state, state->saved_cursor_line, state->saved_cursor_col);
     }
   }
   if (state->project_folder) {
@@ -5590,6 +6714,7 @@ static void toggle_zen_mode(IdeState* state) {
     state->zen_mode = false;
   }
   apply_panel_states(state);
+  save_settings_to_disk(state);
 }
 
 static void toggle_minimap(IdeState* state) {
@@ -5598,11 +6723,13 @@ static void toggle_minimap(IdeState* state) {
   if (state->minimap_visible && state->minimap) {
     gtk_widget_queue_draw(state->minimap);
   }
+  save_settings_to_disk(state);
 }
 
 static void toggle_wrap(IdeState* state) {
   state->word_wrap = !state->word_wrap;
   apply_panel_states(state);
+  save_settings_to_disk(state);
 }
 
 static bool should_indent_after(const std::string& raw_line) {
@@ -6284,6 +7411,7 @@ static void show_all_toggled(GtkButton* btn, gpointer data) {
   else
     gtk_widget_remove_css_class(GTK_WIDGET(btn), "active-mini");
   refresh_file_list(state);
+  save_settings_to_disk(state);
 }
 static void on_find_next_clicked(GtkWidget*, gpointer data) {
   find_next(static_cast<IdeState*>(data), false);
@@ -6327,6 +7455,7 @@ static void on_snippet_ctx_free(gpointer data) {
 
 static gboolean on_window_close_request(GtkWindow*, gpointer data) {
   IdeState* state = static_cast<IdeState*>(data);
+  capture_live_window_state(state);
   save_session_to_disk(state);
   save_settings_to_disk(state);
   state->shutting_down = true;
@@ -7174,12 +8303,34 @@ static GtkWidget* make_seg_sep() {
   return sep;
 }
 
+static void on_window_size_notify(GObject* w, GParamSpec*, gpointer data) {
+  IdeState* st = static_cast<IdeState*>(data);
+  if (!st || st->shutting_down) return;
+  if (!gtk_window_is_maximized(GTK_WINDOW(w))) {
+    int nw = 0;
+    int nh = 0;
+    gtk_window_get_default_size(GTK_WINDOW(w), &nw, &nh);
+    if (nw >= 640) st->win_width = nw;
+    if (nh >= 420) st->win_height = nh;
+  }
+}
+
+static void on_window_maximized_notify(GObject* w, GParamSpec*, gpointer data) {
+  IdeState* st = static_cast<IdeState*>(data);
+  if (!st || st->shutting_down) return;
+  st->win_maximized = (gtk_window_is_maximized(GTK_WINDOW(w)) != FALSE);
+}
+
 static void activate(GtkApplication* app, gpointer data) {
   IdeState* state = static_cast<IdeState*>(data);
   GtkWidget* window = gtk_application_window_new(app);
   state->window = window;
+  load_settings_from_disk(state);
+  load_theme_from_disk(state->theme);
+
   gtk_window_set_title(GTK_WINDOW(window), "Olitin Studio");
-  gtk_window_set_default_size(GTK_WINDOW(window), 1240, 760);
+  gtk_window_set_default_size(GTK_WINDOW(window), state->win_width,
+                              state->win_height);
 
   if (GtkSettings* settings = gtk_settings_get_default()) {
     g_object_set(settings, "gtk-application-prefer-dark-theme", TRUE, nullptr);
@@ -7191,9 +8342,6 @@ static void activate(GtkApplication* app, gpointer data) {
       gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
       GTK_STYLE_PROVIDER_PRIORITY_USER);
   g_object_unref(css);
-
-  load_settings_from_disk(state);
-  load_theme_from_disk(state->theme);
 
   state->font_css = gtk_css_provider_new();
   gtk_style_context_add_provider_for_display(
@@ -7237,7 +8385,7 @@ static void activate(GtkApplication* app, gpointer data) {
   gtk_widget_add_css_class(brand_olitin, "brand-olitin");
   GtkWidget* brand_studio = gtk_label_new("STUDIO");
   gtk_widget_add_css_class(brand_studio, "brand-studio");
-  GtkWidget* brand_ver = gtk_label_new("v0.5.6");
+  GtkWidget* brand_ver = gtk_label_new("v0.5.61");
   gtk_widget_add_css_class(brand_ver, "brand-ver");
   gtk_box_append(GTK_BOX(brand), logo_frame);
   gtk_box_append(GTK_BOX(brand), brand_olitin);
@@ -7815,7 +8963,7 @@ static void activate(GtkApplication* app, gpointer data) {
 
   // Paneller
   state->center_paned = gtk_paned_new(GTK_ORIENTATION_VERTICAL);
-  gtk_paned_set_position(GTK_PANED(state->center_paned), 490);
+  gtk_paned_set_position(GTK_PANED(state->center_paned), state->console_paned_pos);
   gtk_paned_set_wide_handle(GTK_PANED(state->center_paned), FALSE);
   gtk_paned_set_start_child(GTK_PANED(state->center_paned), editor_column);
   gtk_paned_set_end_child(GTK_PANED(state->center_paned), state->console_panel);
@@ -7823,7 +8971,7 @@ static void activate(GtkApplication* app, gpointer data) {
   gtk_paned_set_shrink_end_child(GTK_PANED(state->center_paned), FALSE);
 
   state->main_paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
-  gtk_paned_set_position(GTK_PANED(state->main_paned), 245);
+  gtk_paned_set_position(GTK_PANED(state->main_paned), state->sidebar_paned_pos);
   gtk_paned_set_wide_handle(GTK_PANED(state->main_paned), FALSE);
   gtk_paned_set_start_child(GTK_PANED(state->main_paned), state->sidebar);
   gtk_paned_set_end_child(GTK_PANED(state->main_paned), state->center_paned);
@@ -7891,6 +9039,15 @@ static void activate(GtkApplication* app, gpointer data) {
   gtk_widget_add_controller(window, win_keys);
   g_signal_connect(window, "close-request", G_CALLBACK(on_window_close_request),
                    state);
+  g_signal_connect(window, "notify::is-active",
+                   G_CALLBACK(+[](GObject* w, GParamSpec*, gpointer data) {
+                     IdeState* st = static_cast<IdeState*>(data);
+                     if (!st || st->shutting_down) return;
+                     if (gtk_window_is_active(GTK_WINDOW(w)) && st->active_tab) {
+                       reload_tab_from_disk_if_changed(st, st->active_tab);
+                     }
+                   }),
+                   state);
 
   update_font_css(state);
   apply_theme_all(state);
@@ -7923,12 +9080,31 @@ static void activate(GtkApplication* app, gpointer data) {
   }
   set_output(state,
              tr(state,
-                "❯ Olitin Studio (Olitin v0.5.6) hazır.\nÇalıştırmak için F5 tuşuna bas.\n",
-                "❯ Olitin Studio (Olitin v0.5.6) ready.\nPress F5 to run.\n"),
+                "❯ Olitin Studio (Olitin v0.5.61) hazır.\nÇalıştırmak için F5 tuşuna bas.\n",
+                "❯ Olitin Studio (Olitin v0.5.61) ready.\nPress F5 to run.\n"),
              "meta");
+  if (state->show_all_files && state->show_all_button) {
+    gtk_widget_add_css_class(state->show_all_button, "active-mini");
+  }
+  if (state->showing_problems && state->console_stack && state->console_tab_btn && state->problems_tab_btn) {
+    gtk_stack_set_visible_child_name(GTK_STACK(state->console_stack), "problems");
+    gtk_widget_remove_css_class(state->console_tab_btn, "active-crumb");
+    gtk_widget_add_css_class(state->problems_tab_btn, "active-crumb");
+  }
   apply_language_ui(state);
 
+  // Track unmaximized window size live so resizing then maximizing still remembers the windowed resolution
+  g_signal_connect(window, "notify::default-width",
+                   G_CALLBACK(on_window_size_notify), state);
+  g_signal_connect(window, "notify::default-height",
+                   G_CALLBACK(on_window_size_notify), state);
+  g_signal_connect(window, "notify::maximized",
+                   G_CALLBACK(on_window_maximized_notify), state);
+
   gtk_window_present(GTK_WINDOW(window));
+  if (state->win_maximized) {
+    gtk_window_maximize(GTK_WINDOW(window));
+  }
 }
 
 static void on_app_open(GApplication* app, GFile** files, gint n_files,
@@ -7941,11 +9117,7 @@ static void on_app_open(GApplication* app, GFile** files, gint n_files,
     char* path = g_file_get_path(files[i]);
     if (!path) continue;
     if (g_file_test(path, G_FILE_TEST_IS_DIR)) {
-      g_free(state->project_folder);
-      state->project_folder = g_strdup(path);
-      refresh_file_list(state);
-      update_breadcrumbs(state);
-      save_session_to_disk(state);
+      request_open_folder_path(state, std::string(path));
     } else if (g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
       open_file(state, path);
       if (!state->project_folder) {

@@ -118,7 +118,12 @@ const CHAIN_PROPS = [
   ["upVector", "Up unit Vec3 of a 3D Object or Camera (negate for down)"],
   ["weldTo()", "Rigidly weld another Object3D as Part1 to this Part0"],
   ["linkWith()", "Mutually link two equal primary Object3D parts"],
-  ["playAnimation()", "Play a skeletal bone animation clip"]
+  ["playAnimation()", "Play a skeletal bone animation clip"],
+  ["setResolution()", "Resize the 3D window live: scene.setResolution(width, height)"],
+  ["maximize()", "Maximize the 3D window cleanly without breaking OpenGL"],
+  ["restore()", "Restore the 3D window from maximized/fullscreen to windowed size"],
+  ["maximized", "Boolean indicating whether the 3D window is maximized"],
+  ["fullscreen", "Toggle borderless desktop fullscreen live (true / false)"]
 ];
 
 const COLOR_SCOPE_MAP = [
@@ -128,16 +133,16 @@ const COLOR_SCOPE_MAP = [
   { key: "types", name: "Olitin: types (int, float, i, f, s, b, t, void)", scope: "storage.type.primitive.olitin" },
   { key: "selfReturn", name: "Olitin: selfReturn", scope: "keyword.control.selfReturn.olitin" },
   { key: "return", name: "Olitin: return", scope: "keyword.control.return.olitin" },
-  { key: "keywords", name: "Olitin: control keywords", scope: ["keyword.control.olitin", "keyword.operator.logical.olitin", "storage.modifier.olitin"] },
+  { key: "keywords", name: "Olitin: control keywords", scope: ["keyword.control.olitin", "keyword.control.situational.olitin", "keyword.operator.expression.logical.olitin", "storage.modifier.olitin"] },
   { key: "tags", name: "Olitin: @Tags", scope: "entity.name.tag.decorator.olitin" },
   { key: "thisSuper", name: "Olitin: this / super / Parent", scope: "variable.language.this.olitin" },
-  { key: "functions", name: "Olitin: function / fn & names", scope: ["storage.type.function.olitin", "entity.name.function.olitin", "entity.name.function.call.olitin"] },
+  { key: "functions", name: "Olitin: function / fn & names", scope: ["storage.type.function.olitin", "storage.type.function.arrow.olitin", "entity.name.function.olitin", "entity.name.function.call.olitin"] },
   { key: "classes", name: "Olitin: class / extends & names", scope: ["storage.type.class.olitin", "storage.modifier.extends.olitin", "entity.name.type.class.olitin", "entity.other.inherited-class.olitin"] },
   { key: "builtins", name: "Olitin: builtins & stdlib", scope: ["support.function.builtin.olitin", "support.class.library.olitin"] },
   { key: "strings", name: "Olitin: strings & templates", scope: ["string.quoted.double.olitin", "string.quoted.single.olitin", "string.template.olitin"] },
   { key: "numbers", name: "Olitin: numbers & suffixes", scope: "constant.numeric.olitin" },
   { key: "comments", name: "Olitin: comments (| and |>...<)", scope: ["comment.line.pipe.olitin", "comment.block.olitin"] },
-  { key: "operators", name: "Olitin: operators & # conversions", scope: ["keyword.operator.olitin", "keyword.operator.conversion.olitin"] }
+  { key: "operators", name: "Olitin: operators & # conversions", scope: ["keyword.operator.olitin", "keyword.operator.expression.olitin", "keyword.operator.cast.conversion.olitin"] }
 ];
 
 const MANAGED_RULE_PREFIX = "Olitin: ";
